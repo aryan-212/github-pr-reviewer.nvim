@@ -2024,6 +2024,9 @@ local function load_changes_for_buffer(bufnr)
   end
 
   get_changed_lines_for_file(file_path, status, function(lines, hunks)
+    if not vim.api.nvim_buf_is_valid(bufnr) then
+      return
+    end
     if lines and #lines > 0 then
       M._buffer_changes[bufnr] = lines
       M._buffer_hunks[bufnr] = hunks

@@ -5265,16 +5265,34 @@ function M.setup(opts)
               if M._split_view_state and M._split_view_state.current_buf then
                 -- Only auto-fix if the split state is for a different buffer
                 if M._split_view_state.current_buf ~= args.buf then
-                  -- Check if this file is part of the PR changes
                   local file_path = get_relative_path(args.buf)
                   if file_path then
-                    -- Schedule the fix to avoid interfering with BufEnter processing
-                    vim.defer_fn(function()
-                      -- Double-check we're still in split mode and on the same buffer
-                      if M._diff_view_mode == "split" and vim.api.nvim_get_current_buf() == args.buf then
-                        M.fix_vsplit()
+                    -- Check if this file is part of the PR changes
+                    local is_pr_file = false
+                    for _, f in ipairs(M._review_files) do
+                      if f.path == file_path then
+                        is_pr_file = true
+                        break
                       end
-                    end, 100)
+                    end
+
+                    if is_pr_file then
+                      -- PR file: rebuild the split for the new file (e.g. :b nav, fzf)
+                      vim.defer_fn(function()
+                        if M._diff_view_mode == "split" and vim.api.nvim_get_current_buf() == args.buf then
+                          M.fix_vsplit()
+                        end
+                      end, 100)
+                    else
+                      -- Non-PR file (e.g. landed here via LSP gd to a definition outside the PR):
+                      -- close the split so the user keeps the cursor LSP placed on the definition,
+                      -- instead of triggering a disruptive split rebuild against an unrelated base.
+                      vim.defer_fn(function()
+                        if M._diff_view_mode == "split" and vim.api.nvim_get_current_buf() == args.buf then
+                          restore_unified_view()
+                        end
+                      end, 50)
+                    end
                   end
                 end
               end

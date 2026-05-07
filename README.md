@@ -71,7 +71,7 @@ It is a experimental project and may contain bugs. Use at your own risk.
 
 ```lua
 {
-  "otavioschwanck/github-pr-reviewer.nvim",
+  "aryan-212/github-pr-reviewer.nvim",
   opts = {
     -- options here
   },
@@ -86,7 +86,7 @@ It is a experimental project and may contain bugs. Use at your own risk.
 
 ```lua
 use {
-  "otavioschwanck/github-pr-reviewer.nvim",
+  "aryan-212/github-pr-reviewer.nvim",
   config = function()
     require("github-pr-reviewer").setup()
 
@@ -100,7 +100,7 @@ use {
 ### [vim-plug](https://github.com/junegunn/vim-plug)
 
 ```vim
-Plug 'otavioschwanck/github-pr-reviewer.nvim'
+Plug 'aryan-212/github-pr-reviewer.nvim'
 
 " In your init.vim or init.lua
 lua << EOF

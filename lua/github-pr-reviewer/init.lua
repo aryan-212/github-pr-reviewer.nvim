@@ -1012,7 +1012,7 @@ local function render_review_buffer()
           -- Add to ordered list
           table.insert(M._review_files_ordered, file)
 
-          local filename = file.path:match("[^/]+$")
+          local filename = file.path and (file.path:match("[^/]+$") or file.path) or "?"
           local status_icon = file.status == "M" and "M" or
               (file.status == "A" and "A" or (file.status == "D" and "D" or "N"))
           local viewed_icon = file.viewed and (M.config.show_icons and "✓" or "[V]") or

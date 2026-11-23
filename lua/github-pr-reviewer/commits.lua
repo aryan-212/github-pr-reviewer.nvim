@@ -67,8 +67,8 @@ local function mappings(buf)
   local function map(key, callback, desc)
     vim.keymap.set("n", key, callback, { buffer = buf, silent = true, desc = desc })
   end
-  map("]C", function() M.step(1) end, "Next PR commit")
-  map("[C", function() M.step(-1) end, "Previous PR commit")
+  map("<localleader>cn", function() M.step(1) end, "Next PR commit")
+  map("<localleader>cp", function() M.step(-1) end, "Previous PR commit")
   map("c", M.open, "Choose PR commit")
   map("q", M.close, "Return to full PR review")
   map(config.next_file_key, function() M.file(1) end, "Next commit file")
@@ -142,7 +142,7 @@ local function show(commits, index)
     commits = commits, index = index, sha = commit.sha, parent = parent, files = files, buffers = {} }
   local list = { string.format("Commit %d/%d: %s", index, #commits, commit.sha:sub(1, 8)),
     (commit.commit.message:match("[^\n]+") or ""),
-    "[C / ]C: prev/next commit | c: choose", "q: full PR | <CR>: open file", "" }
+    "<localleader>cp / <localleader>cn: prev/next commit | c: choose", "q: full PR | <CR>: open file", "" }
   for _, file in ipairs(files) do table.insert(list, file.status .. "  " .. file.path:gsub("\n", "\\n")) end
   if #files == 0 then table.insert(list, "(No file changes against first parent)") end
   local list_buf = buffer("pr-commit://files/" .. commit.sha, list)

@@ -103,7 +103,7 @@ The right pane contains that commit's snapshot, even for earlier PR commits.
 
 In commit mode:
     <CR>               Open the selected file from the file list
-    ]C / [C            Next / previous commit (no wrapping)
+    <localleader>cn / <localleader>cp            Next / previous commit (no wrapping)
     c                  Choose another commit
     q                  Return to the full PR review
 

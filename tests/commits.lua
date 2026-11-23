@@ -94,7 +94,7 @@ local ok, err = xpcall(function()
   -- Keep native diff-hunk navigation; commit shortcuts are buffer-local.
   assert(vim.fn.maparg("]c", "n") == "")
   assert(vim.fn.maparg("[c", "n") == "")
-  for _, key in ipairs({ "]C", "[C", "c", "q" }) do
+  for _, key in ipairs({ "<localleader>cn", "<localleader>cp", "c", "q" }) do
     assert(vim.fn.maparg(key, "n", false, true).buffer == 1)
     for _, mapping in ipairs(vim.api.nvim_get_keymap("n")) do
       assert(mapping.lhs ~= key, "Commit shortcut leaked globally: " .. key)
@@ -127,7 +127,7 @@ local ok, err = xpcall(function()
   check_buffer("/after/side.txt", { "from merge" })
   vim.cmd("PRNextCommit")
   check_buffer("pr-commit://files/" .. empty, {
-    "Commit 4/4: " .. empty:sub(1, 8), "empty", "[C / ]C: prev/next commit | c: choose",
+    "Commit 4/4: " .. empty:sub(1, 8), "empty", "<localleader>cp / <localleader>cn: prev/next commit | c: choose",
     "q: full PR | <CR>: open file", "", "(No file changes against first parent)",
   })
   vim.cmd("PRNextCommit") -- boundary is a no-op

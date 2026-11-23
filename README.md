@@ -69,7 +69,7 @@ commit rather than the latest PR version.
 
 - `<CR>` in the file list opens a file; your configured next/previous file and
   hunk keys work in the diff panes.
-- `]C` / `[C` or `:PRNextCommit` / `:PRPrevCommit` move between commits.
+- `<localleader>cn` / `<localleader>cp` or `:PRNextCommit` / `:PRPrevCommit` move between commits.
 - `c` opens the commit picker again.
 - `q` or `:PRReviewMode` returns to the full PR review. `:PRReviewMode` also
   enters commit mode from the full PR view.
@@ -296,7 +296,7 @@ While the `:PR` menu is recommended, you can also use direct commands if you pre
 - `:PRApprove` - Approve the PR
 - `:PRReviewCleanup` - Exit review mode
 
-See the [Commands](#commands) section for the full list.
+See the <localleader>cpommands](#commands) section for the full list.
 
 ## Usage Guide
 

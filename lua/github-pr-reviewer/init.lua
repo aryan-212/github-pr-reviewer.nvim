@@ -1314,6 +1314,36 @@ local function set_review_filter(filter)
   render_review_buffer()
 end
 
+local review_window_options = { "number", "relativenumber", "signcolumn", "wrap", "winfixwidth", "winfixheight" }
+
+local function close_review_window()
+  local win, options = M._review_window, M._review_window_options
+  M._review_window, M._review_window_options = nil, nil
+  if not win or not vim.api.nvim_win_is_valid(win)
+    or vim.api.nvim_win_get_buf(win) ~= M._review_buffer then return end
+
+  local normal_windows = 0
+  for _, other in ipairs(vim.api.nvim_tabpage_list_wins(vim.api.nvim_win_get_tabpage(win))) do
+    local config = vim.api.nvim_win_get_config(other)
+    if config.relative == "" and not config.external then normal_windows = normal_windows + 1 end
+  end
+  if normal_windows > 1 then
+    vim.api.nvim_win_close(win, true)
+  else
+    -- Keep the tab open when the sidebar is its last ordinary window (floats do not count).
+    local alternate = vim.api.nvim_win_call(win, function() return vim.fn.bufnr("#") end)
+    if alternate == M._review_buffer or alternate < 1 or not vim.api.nvim_buf_is_valid(alternate) then
+      alternate = vim.api.nvim_create_buf(true, false)
+    end
+    for _, option in ipairs(review_window_options) do
+      local value = options and options[option]
+      if value == nil then value = vim.go[option] end
+      vim.wo[win][option] = value
+    end
+    vim.api.nvim_win_set_buf(win, alternate)
+  end
+end
+
 -- Setup keymaps for review buffer
 local function setup_review_buffer_keymaps(bufnr)
   vim.keymap.set("n", "c", function() M.toggle_commit_mode() end,
@@ -1372,10 +1402,7 @@ local function setup_review_buffer_keymaps(bufnr)
 
   -- Close buffer
   vim.keymap.set("n", "q", function()
-    if M._review_window and vim.api.nvim_win_is_valid(M._review_window) then
-      vim.api.nvim_win_close(M._review_window, true)
-    end
-    M._review_window = nil
+    close_review_window()
   end, { buffer = bufnr, silent = true, noremap = true, nowait = true, desc = "Close review buffer" })
 end
 
@@ -1449,6 +1476,10 @@ function M.open_review_buffer(callback)
 
     vim.cmd(win_cmd)
     M._review_window = vim.api.nvim_get_current_win()
+    M._review_window_options = {}
+    for _, option in ipairs(review_window_options) do
+      M._review_window_options[option] = vim.wo[M._review_window][option]
+    end
     vim.api.nvim_win_set_buf(M._review_window, M._review_buffer)
     vim.api.nvim_win_set_option(M._review_window, "number", false)
     vim.api.nvim_win_set_option(M._review_window, "relativenumber", false)
@@ -1492,9 +1523,7 @@ function M.toggle_review_buffer()
 
   -- Check if window is open
   if M._review_window and vim.api.nvim_win_is_valid(M._review_window) then
-    -- Close it
-    vim.api.nvim_win_close(M._review_window, true)
-    M._review_window = nil
+    close_review_window()
   else
     -- Open it
     M.open_review_buffer()
@@ -5110,7 +5139,8 @@ function M._do_start_review(pr)
 end
 
 local review_state_keys = {
-  "_review_buffer", "_review_window", "_review_files", "_review_files_ordered", "_review_filter", "_review_sort",
+  "_review_buffer", "_review_window", "_review_window_options", "_review_files", "_review_files_ordered",
+  "_review_filter", "_review_sort",
   "_viewed_files", "_collapsed_dirs", "_buffer_comments", "_buffer_changes", "_buffer_hunks", "_buffer_stats",
   "_buffer_jumped", "_buffer_keymaps_saved",
 }
@@ -5132,7 +5162,10 @@ function M._show_commit(context)
       end
     end
     for _, key in ipairs(review_state_keys) do saved.fields[key] = M[key] end
-    if saved.sidebar then vim.api.nvim_win_close(M._review_window, true) end
+    if saved.sidebar then close_review_window() end
+    if saved.file_buf == saved.fields._review_buffer then
+      saved.file_buf = vim.api.nvim_win_get_buf(saved.file_win)
+    end
     M._commit_session = saved
     M._review_buffer, M._review_window = nil, nil
     M._collapsed_dirs = {}
@@ -5175,8 +5208,7 @@ function M._show_commit(context)
     end
   end)
   if not sidebar and M._review_window and vim.api.nvim_win_is_valid(M._review_window) then
-    vim.api.nvim_win_close(M._review_window, true)
-    M._review_window = nil
+    close_review_window()
   end
 end
 
@@ -5185,9 +5217,7 @@ function M._close_commit_view()
   if not saved then return end
   restore_unified_view()
   close_float_wins()
-  if M._review_window and vim.api.nvim_win_is_valid(M._review_window) then
-    vim.api.nvim_win_close(M._review_window, true)
-  end
+  close_review_window()
   local review_buf = M._review_buffer
   for _, key in ipairs(review_state_keys) do M[key] = saved.fields[key] end
   M._commit_session = nil
@@ -5807,10 +5837,7 @@ function M.cleanup_review_branch()
       M._review_files_ordered = {}
       M._review_filter = "all"
       M._local_pending_comments = {}
-      if M._review_window and vim.api.nvim_win_is_valid(M._review_window) then
-        vim.api.nvim_win_close(M._review_window, true)
-      end
-      M._review_window = nil
+      close_review_window()
       M._review_buffer = nil
       close_float_wins()
 

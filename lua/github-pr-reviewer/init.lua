@@ -692,7 +692,11 @@ local function create_split_view(current_bufnr, file_path)
   vim.bo[base_buf].buftype = "nofile"
   vim.bo[base_buf].modifiable = false
   vim.b[base_buf].pr_commit_view = context ~= nil
-  if context then commits.attach(base_buf) end
+  if context then
+    vim.b[base_buf].pr_commit_definition_path = file_path
+    vim.b[base_buf].pr_commit_root = context.root
+    commits.attach(base_buf)
+  end
 
   -- Set buffer name - delete any existing buffer with this name first
   local buf_name = string.format("[BEFORE] %s", file_path)
@@ -1185,6 +1189,7 @@ local function open_file_safe(file, split_cmd)
     vim.b[buf].pr_commit_view = true
     vim.b[buf].pr_commit_path = file.path
     vim.b[buf].pr_commit_sha = context.sha
+    vim.b[buf].pr_commit_root = context.root
     vim.bo[buf].modifiable = false
     table.insert(M._commit_session.buffers, buf)
     M._commit_session.file_buffers[key] = buf
@@ -5215,6 +5220,11 @@ function M._show_commit(context)
   if not sidebar and M._review_window and vim.api.nvim_win_is_valid(M._review_window) then
     close_review_window()
   end
+end
+
+function M._prepare_definition_jump()
+  restore_unified_view()
+  close_float_wins()
 end
 
 function M._close_commit_view()

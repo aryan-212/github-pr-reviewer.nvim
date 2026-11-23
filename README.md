@@ -71,6 +71,10 @@ floats, sidebar placement and navigation keys work in both modes.
 - `<CR>` in the file list opens a file; your configured next/previous file and
   hunk keys work in the diff panes.
 - `<localleader>cn` / `<localleader>cp` or `:PRNextCommit` / `:PRPrevCommit` move between commits.
+- `gd` in either diff pane looks up the definition through the current
+  working-tree language server. Snapshot positions are mapped to the source file,
+  including unsaved edits. `Ctrl-o` returns to the snapshot. If an expression was
+  removed or changed ambiguously, the plugin explains why it cannot resolve it.
 - `c` opens the commit picker again.
 - `<C-e>` (or your configured review-buffer toggle key) hides/shows the file list.
 - `q` in a file or `:PRReviewMode` returns to the full PR review. `:PRReviewMode` also

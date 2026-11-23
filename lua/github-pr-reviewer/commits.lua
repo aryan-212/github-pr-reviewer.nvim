@@ -38,7 +38,13 @@ function M.attach(buf, sidebar)
   map("<localleader>cn", function() M.step(1) end, "Next PR commit")
   map("<localleader>cp", function() M.step(-1) end, "Previous PR commit")
   map("c", M.open, "Choose PR commit")
-  if not sidebar then map("q", M.close, "Return to full PR review") end
+  if not sidebar then
+    map("q", M.close, "Return to full PR review")
+    if vim.b[buf].pr_commit_path or vim.b[buf].pr_commit_definition_path then
+      map("gd", function() require("github-pr-reviewer.definition").go_to_definition() end,
+        "Go to definition in current workspace")
+    end
+  end
 end
 
 function M.close()

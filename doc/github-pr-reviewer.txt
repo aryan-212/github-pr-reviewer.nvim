@@ -105,9 +105,16 @@ and file/hunk navigation use the same UI and commands as full PR review.
 In commit mode:
     <CR>               Open the selected file from the file list
     <localleader>cn / <localleader>cp            Next / previous commit (no wrapping)
+    gd                 Definition in the current working-tree workspace
     c                  Choose another commit
     q (in a file)      Return to the full PR review
     q (in sidebar)     Close the sidebar, as in full PR mode
+
+gd uses the language server attached to the corresponding working-tree file,
+with line/column mapping from the historical snapshot. Unsaved source buffers
+are respected. It preserves the snapshot and the jump back with CTRL-O. If the
+historical file/expression is absent or cannot be mapped reliably, a message
+explains why lookup is unavailable. Definitions reflect the current workspace.
 
 Configured next/previous file and hunk keys work in the diff panes. The review
 buffer toggle key hides/shows the commit's file list. Git's first-parent comparison

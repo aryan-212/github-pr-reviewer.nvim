@@ -143,6 +143,8 @@ local ok, err = xpcall(function()
   snapshot("old name.txt", { "" })
   snapshot("removed.txt", { "" })
   local buf = snapshot("shared.txt", { "first commit" })
+  assert(vim.fn.maparg("gd", "n", false, true).buffer == 1)
+  assert(vim.b[buf].pr_commit_root == root)
   assert(reviewer._review_files_ordered[1].stats)
   assert(vim.wait(1000, function() return reviewer._buffer_stats[buf].modifications == 1 end))
   for _, file in ipairs(reviewer._review_files) do
@@ -198,6 +200,8 @@ local ok, err = xpcall(function()
   assert(vim.wait(1000, function() return not reviewer._opening_file end))
   assert(vim.b.pr_commit_path == "shared.txt")
   local split = reviewer._split_view_state
+  assert(vim.fn.maparg("gd", "n", false, true).desc == "Go to definition in current workspace")
+  assert(vim.b[split.base_buf].pr_commit_definition_path == "shared.txt")
   assert(vim.deep_equal(vim.api.nvim_buf_get_lines(split.base_buf, 0, -1, false), { "base" }))
   assert(vim.deep_equal(vim.api.nvim_buf_get_lines(split.current_buf, 0, -1, false), { "first commit" }))
   -- Same Ctrl-E implementation as full mode, including navigation while hidden.

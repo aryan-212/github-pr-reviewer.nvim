@@ -105,16 +105,33 @@ and file/hunk navigation use the same UI and commands as full PR review.
 In commit mode:
     <CR>               Open the selected file from the file list
     <localleader>cn / <localleader>cp            Next / previous commit (no wrapping)
-    gd                 Definition in the current working-tree workspace
     c                  Choose another commit
     q (in a file)      Return to the full PR review
     q (in sidebar)     Close the sidebar, as in full PR mode
 
-gd uses the language server attached to the corresponding working-tree file,
-with line/column mapping from the historical snapshot. Unsaved source buffers
-are respected. It preserves the snapshot and the jump back with CTRL-O. If the
-historical file/expression is absent or cannot be mapped reliably, a message
-explains why lookup is unavailable. Definitions reflect the current workspace.
+NATIVE LSP~
+Commit mode uses one cached Git checkout containing the full PR, with ordinary
+file buffers so your language server attaches normally. Historical versions
+are shown as read-only in-memory views of these files. Switching commits reuses
+the same workspace and language server. The rest of the project stays at the
+full PR version for language-server context. The old split pane is a diff
+preview, as in full PR mode.
+
+Earlier PR additions are highlighted with the context │ marker and the
+PRReviewContextAdd highlight group; selected-commit additions use +. Native
+LSP navigation to other project files shows full-PR diff highlights (PR context)
+without switching the selected commit or its file list. Context additions also
+remain visible alongside split diffs, without duplicating selected changed lines.
+
+Use your normal LSP mappings for definition, references, hover, type definition,
+implementation, symbols, signatures, diagnostics, semantic tokens and inlay
+hints. CTRL-O navigates back normally. Initial indexing may take time and needs
+the same dependencies/generated code as a normal project.
+
+Historical files and jump targets stay read-only. LSP text/workspace edits and
+file writes are blocked; a mixed workspace edit is rejected before any part is
+applied. Use full PR mode for edits. The shared checkout is retained under
+stdpath("cache")/github-pr-reviewer/commits for reuse.
 
 Configured next/previous file and hunk keys work in the diff panes. The review
 buffer toggle key hides/shows the commit's file list. Git's first-parent comparison

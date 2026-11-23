@@ -3,6 +3,7 @@ local M = {}
 local github = require("github-pr-reviewer.github")
 local git = require("github-pr-reviewer.git")
 local ui = require("github-pr-reviewer.ui")
+local workspace = require("github-pr-reviewer.workspace")
 local commits = require("github-pr-reviewer.commits")
 
 M.config = {
@@ -42,6 +43,8 @@ M.config = {
 local ns_id = vim.api.nvim_create_namespace("pr_review_comments")
 local changes_ns_id = vim.api.nvim_create_namespace("pr_review_changes")
 local diff_ns_id = vim.api.nvim_create_namespace("pr_review_diff")
+local context_ns_id = vim.api.nvim_create_namespace("pr_review_context")
+local hunk_hints_ns_id = vim.api.nvim_create_namespace("pr_review_hunk_hints")
 
 -- Debug logging helper
 local function debug_log(msg)
@@ -53,6 +56,7 @@ end
 M._buffer_comments = {}
 M._buffer_changes = {}
 M._buffer_hunks = {}
+M._buffer_context_lines = {}
 M._diff_view_mode = "unified" -- "unified" or "split"
 M._split_view_state = {}      -- tracks split view buffers and windows
 M._buffer_stats = {}
@@ -152,6 +156,7 @@ end
 
 -- Forward declarations
 local get_inline_diff
+local load_changes_for_buffer
 
 local function hunk_stats(hunks)
   local stats = { additions = 0, modifications = 0, deletions = 0 }
@@ -393,12 +398,14 @@ local function get_relative_path(bufnr)
   return full_path
 end
 
-local function diff_command(file_path, status)
+local function diff_command(file_path, status, scope)
   local context = commits.current()
   local cmd = { "git", "-C", context and context.root or get_repo_root(), "--literal-pathspecs",
     "diff", "--no-ext-diff", "--unified=0" }
   if context then
-    vim.list_extend(cmd, { context.parent, context.sha, "--", file_path })
+    local base = scope and context.pr_base or context.parent
+    local target = scope == "pr" and context.head or context.sha
+    vim.list_extend(cmd, { base, target, "--", file_path })
   elseif status == "A" or status == "N" then
     vim.list_extend(cmd, { "--no-index", "--", "/dev/null", file_path })
   else
@@ -407,9 +414,9 @@ local function diff_command(file_path, status)
   return cmd
 end
 
-local function get_changed_lines_for_file(file_path, status, callback)
+local function get_changed_lines_for_file(file_path, status, callback, scope)
   local context = commits.current()
-  local cmd = diff_command(file_path, status)
+  local cmd = diff_command(file_path, status, scope)
   vim.fn.jobstart(cmd, {
     stdout_buffered = true,
     on_stdout = function(_, data)
@@ -463,9 +470,9 @@ end
 -- Forward declaration
 local update_changes_float
 
-get_inline_diff = function(file_path, status, callback)
+get_inline_diff = function(file_path, status, callback, scope)
   local context = commits.current()
-  local cmd = diff_command(file_path, status)
+  local cmd = diff_command(file_path, status, scope)
 
   vim.fn.jobstart(cmd, {
     stdout_buffered = true,
@@ -577,49 +584,56 @@ local function display_inline_diff(bufnr, hunks)
   end
 end
 
+local function display_pr_context(bufnr, history, selected)
+  vim.api.nvim_buf_clear_namespace(bufnr, context_ns_id, 0, -1)
+  local selected_lines, context_lines = {}, {}
+  for _, hunk in ipairs(selected) do
+    for i = 0, hunk.new_count - 1 do selected_lines[hunk.new_start + i - 1] = true end
+  end
+  for _, hunk in ipairs(history) do
+    for i = 0, hunk.new_count - 1 do
+      local row = hunk.new_start + i - 1
+      if not selected_lines[row] and row >= 0 and row < vim.api.nvim_buf_line_count(bufnr) then
+        context_lines[row] = true
+        -- Earlier PR additions stay distinct from selected-commit changed lines.
+        vim.api.nvim_buf_set_extmark(bufnr, context_ns_id, row, 0, {
+          line_hl_group = "PRReviewContextAdd", sign_text = "│", sign_hl_group = "PRReviewContextAdd", priority = 1,
+        })
+      end
+    end
+  end
+  M._buffer_context_lines[bufnr] = context_lines
+end
+
 local function load_inline_diff_for_buffer(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
-
-  if not vim.g.pr_review_number or not M.config.show_inline_diff then
-    return
-  end
-
-  -- Don't load inline diff when in split view mode
-  if M._diff_view_mode == "split" then
-    return
-  end
-
+  if not vim.g.pr_review_number or not M.config.show_inline_diff then return end
+  local context = commits.current()
+  local scope = vim.b[bufnr].pr_commit_context and "pr" or nil
   local file_path = get_relative_path(bufnr)
-
-  -- Find status from review files
-  local status = "M" -- default to modified
+  local status = "M"
   for _, file in ipairs(M._review_files) do
-    if file.path == file_path then
-      status = file.status
-      break
-    end
+    if file.path == file_path then status = file.status; break end
   end
-
-  -- Don't show inline diff for new files (entire file would be green)
-  if status == "A" or status == "N" then
-    return
-  end
-
+  if not scope and (status == "A" or status == "N") then return end
   get_inline_diff(file_path, status, function(hunks)
-    if hunks and #hunks > 0 then
-      M._buffer_stats[bufnr] = hunk_stats(hunks)
-
-      vim.schedule(function()
-        if vim.api.nvim_buf_is_valid(bufnr) then
-          display_inline_diff(bufnr, hunks)
-          -- Update the floating indicator immediately
-          if bufnr == vim.api.nvim_get_current_buf() then
-            vim.defer_fn(update_changes_float, 10)
-          end
+    if not vim.api.nvim_buf_is_valid(bufnr) or commits.current() ~= context
+      or scope ~= (vim.b[bufnr].pr_commit_context and "pr" or nil) then return end
+    M._buffer_stats[bufnr] = hunk_stats(hunks or {})
+    if M._diff_view_mode ~= "split" then display_inline_diff(bufnr, hunks or {}) end
+    if scope then
+      vim.api.nvim_buf_clear_namespace(bufnr, context_ns_id, 0, -1)
+      M._buffer_context_lines[bufnr] = nil
+    elseif context then
+      get_inline_diff(file_path, status, function(history)
+        if vim.api.nvim_buf_is_valid(bufnr) and commits.current() == context then
+          display_pr_context(bufnr, history or {}, hunks or {})
+          if bufnr == vim.api.nvim_get_current_buf() then vim.defer_fn(update_changes_float, 10) end
         end
-      end)
+      end, "history")
     end
-  end)
+    if bufnr == vim.api.nvim_get_current_buf() then vim.defer_fn(update_changes_float, 10) end
+  end, scope)
 end
 
 -- Create split diff view (side by side)
@@ -665,7 +679,10 @@ local function create_split_view(current_bufnr, file_path)
   table.insert(attempts, string.format("HEAD~1:%s", file_path))
 
   local context = commits.current()
-  if context then attempts = { context.parent .. ":" .. file_path } end
+  if context then
+    local base = vim.b[current_bufnr].pr_commit_context and context.pr_base or context.parent
+    attempts = { base .. ":" .. file_path }
+  end
   local base_content
   local success = false
 
@@ -685,27 +702,13 @@ local function create_split_view(current_bufnr, file_path)
     debug_log("Split view: File appears to be new, using empty base")
   end
 
-  -- Create a new buffer for base version
   local base_buf = vim.api.nvim_create_buf(false, true)
   vim.api.nvim_buf_set_lines(base_buf, 0, -1, false, base_content)
   vim.bo[base_buf].filetype = vim.bo[current_bufnr].filetype
-  vim.bo[base_buf].buftype = "nofile"
   vim.bo[base_buf].modifiable = false
   vim.b[base_buf].pr_commit_view = context ~= nil
-  if context then
-    vim.b[base_buf].pr_commit_definition_path = file_path
-    vim.b[base_buf].pr_commit_root = context.root
-    commits.attach(base_buf)
-  end
-
-  -- Set buffer name - delete any existing buffer with this name first
-  local buf_name = string.format("[BEFORE] %s", file_path)
-  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-    if vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_get_name(buf) == buf_name then
-      pcall(vim.api.nvim_buf_delete, buf, { force = true })
-    end
-  end
-  vim.api.nvim_buf_set_name(base_buf, buf_name)
+  vim.api.nvim_buf_set_name(base_buf, string.format("[BEFORE] %s #%d", file_path, base_buf))
+  if context then commits.attach(base_buf) end
 
   -- Create vertical split to the left
   vim.cmd("leftabove vsplit")
@@ -784,7 +787,7 @@ local function restore_unified_view()
   end
 
   -- Delete base buffer
-  if vim.api.nvim_buf_is_valid(state.base_buf) then
+  if vim.api.nvim_buf_is_valid(state.base_buf) and not vim.b[state.base_buf].pr_commit_workspace then
     vim.api.nvim_buf_delete(state.base_buf, { force = true })
   end
 
@@ -870,7 +873,9 @@ function M.fix_vsplit()
 
     -- Clear all possible namespaces that might have stale highlights
     local bufnr = vim.api.nvim_get_current_buf()
-    vim.api.nvim_buf_clear_namespace(bufnr, -1, 0, -1)  -- -1 = all namespaces
+    for _, ns in ipairs({ diff_ns_id, changes_ns_id, context_ns_id, hunk_hints_ns_id }) do
+      vim.api.nvim_buf_clear_namespace(bufnr, ns, 0, -1)
+    end
 
     -- Historical buffers already contain the selected snapshot.
     if not vim.b[current_bufnr].pr_commit_view then
@@ -1173,29 +1178,35 @@ local function open_file_safe(file, split_cmd)
   local context = commits.current()
   if context then
     local key = context.sha .. ":" .. file.path
-    local existing = M._commit_session.file_buffers[key]
-    if existing and vim.api.nvim_buf_is_valid(existing) then
-      vim.api.nvim_set_current_buf(existing)
-      return
+    local ok, buf
+    if file.status ~= "D" then
+      ok, buf = pcall(workspace.open, context.root, context.head, file.path, context.sha)
+    else
+      ok = true
     end
-    local ok, content = pcall(commits.content, file)
     if not ok then
-      vim.notify("Cannot load commit file: " .. content, vim.log.levels.ERROR)
+      vim.notify("Cannot open commit file: " .. buf, vim.log.levels.ERROR)
       return
     end
-    local buf = vim.api.nvim_create_buf(false, true)
-    vim.api.nvim_buf_set_name(buf, "pr-commit://" .. context.sha .. "/" .. file.path .. "?buffer=" .. buf)
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, content)
-    vim.b[buf].pr_commit_view = true
-    vim.b[buf].pr_commit_path = file.path
-    vim.b[buf].pr_commit_sha = context.sha
-    vim.b[buf].pr_commit_root = context.root
-    vim.bo[buf].modifiable = false
-    table.insert(M._commit_session.buffers, buf)
+    if not buf then
+      -- A deleted file has no after version; its parent version is available in split view.
+      buf = vim.api.nvim_create_buf(false, true)
+      vim.b[buf].pr_commit_view = true
+      vim.b[buf].pr_commit_path = file.path
+      vim.b[buf].pr_commit_sha = context.sha
+      vim.bo[buf].modifiable = false
+    end
+    vim.b[buf].pr_commit_before = nil
+    vim.b[buf].pr_commit_context = nil
+    if not vim.tbl_contains(M._commit_session.buffers, buf) then table.insert(M._commit_session.buffers, buf) end
     M._commit_session.file_buffers[key] = buf
     M._buffer_stats[buf] = file.stats
+    local same_buffer = vim.api.nvim_get_current_buf() == buf
     vim.api.nvim_set_current_buf(buf)
-    vim.bo[buf].filetype = vim.filetype.match({ filename = file.path }) or ""
+    if same_buffer then
+      load_changes_for_buffer(buf)
+      load_inline_diff_for_buffer(buf)
+    end
     commits.attach(buf)
   elseif file.status == "D" then
     -- Check if buffer already exists
@@ -1628,7 +1639,14 @@ update_changes_float = function()
   if context then
     table.insert(general_lines, string.format(" Commit %d/%d %s ", context.index, #context.commits, context.sha:sub(1, 8)))
   end
-  if M.config.show_icons then
+  if vim.b[bufnr].pr_commit_context then
+    table.insert(general_lines, " PR context: all commits ")
+  elseif M._buffer_context_lines[bufnr] and M._buffer_context_lines[bufnr][cursor_line - 1] then
+    table.insert(general_lines, " Earlier PR change ")
+  end
+  if vim.b[bufnr].pr_commit_context then
+    table.insert(general_lines, " " .. (file_path:match("[^/]+$") or file_path) .. " ")
+  elseif M.config.show_icons then
     table.insert(general_lines, string.format(" 📁 File %d/%d ", file_idx, total_files))
   else
     table.insert(general_lines, string.format(" File %d/%d ", file_idx, total_files))
@@ -1961,7 +1979,6 @@ function M.prev_file()
 end
 
 -- Add navigation hints as virtual text for current hunk
-local hunk_hints_ns_id = vim.api.nvim_create_namespace("pr_review_hunk_hints")
 
 local function update_hunk_navigation_hints()
   local bufnr = vim.api.nvim_get_current_buf()
@@ -2066,7 +2083,7 @@ local function update_hunk_navigation_hints()
   end
 end
 
-local function load_changes_for_buffer(bufnr)
+load_changes_for_buffer = function(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
 
   if not vim.g.pr_review_number then
@@ -2074,6 +2091,7 @@ local function load_changes_for_buffer(bufnr)
   end
 
   local file_path = get_relative_path(bufnr)
+  local scope = vim.b[bufnr].pr_commit_context and "pr" or nil
 
   -- Find status from review files
   local status = "M" -- default to modified
@@ -2085,7 +2103,7 @@ local function load_changes_for_buffer(bufnr)
   end
 
   get_changed_lines_for_file(file_path, status, function(lines, hunks)
-    if not vim.api.nvim_buf_is_valid(bufnr) then
+    if not vim.api.nvim_buf_is_valid(bufnr) or scope ~= (vim.b[bufnr].pr_commit_context and "pr" or nil) then
       return
     end
     if lines and #lines > 0 then
@@ -2135,7 +2153,7 @@ local function load_changes_for_buffer(bufnr)
       M._buffer_hunks[bufnr] = nil
       close_float_wins()
     end
-  end)
+  end, scope)
 end
 
 local function count_comments_at_line(comments, line)
@@ -5151,7 +5169,7 @@ end
 local review_state_keys = {
   "_review_buffer", "_review_window", "_review_window_options", "_review_files", "_review_files_ordered",
   "_review_filter", "_review_sort",
-  "_viewed_files", "_collapsed_dirs", "_buffer_comments", "_buffer_changes", "_buffer_hunks", "_buffer_stats",
+  "_viewed_files", "_collapsed_dirs", "_buffer_comments", "_buffer_changes", "_buffer_hunks", "_buffer_context_lines", "_buffer_stats",
   "_buffer_jumped", "_buffer_keymaps_saved",
 }
 
@@ -5181,6 +5199,7 @@ function M._show_commit(context)
     M._collapsed_dirs = {}
     M._buffer_comments, M._buffer_changes, M._buffer_hunks, M._buffer_stats = {}, {}, {}, {}
     M._buffer_jumped, M._buffer_keymaps_saved = {}, {}
+    M._buffer_context_lines = {}
     vim.api.nvim_set_current_win(saved.file_win)
   end
   if vim.api.nvim_get_current_win() == M._review_window then
@@ -5191,6 +5210,8 @@ function M._show_commit(context)
   local sidebar = M._review_window and vim.api.nvim_win_is_valid(M._review_window)
   if M._review_buffer == nil then sidebar = M._commit_session.sidebar end
   M._review_files, M._review_files_ordered, M._viewed_files = context.files, {}, context.viewed
+  M._buffer_changes, M._buffer_hunks, M._buffer_stats = {}, {}, {}
+  M._buffer_context_lines, M._buffer_jumped = {}, {}
   M._opening_file = false
   for _, file in ipairs(context.files) do
     get_inline_diff(file.path, file.status, function(hunks)
@@ -5222,11 +5243,6 @@ function M._show_commit(context)
   end
 end
 
-function M._prepare_definition_jump()
-  restore_unified_view()
-  close_float_wins()
-end
-
 function M._close_commit_view()
   local saved = M._commit_session
   if not saved then return end
@@ -5240,7 +5256,9 @@ function M._close_commit_view()
   if vim.api.nvim_win_is_valid(saved.file_win) then vim.api.nvim_set_current_win(saved.file_win) end
   if vim.api.nvim_buf_is_valid(saved.file_buf) then vim.api.nvim_set_current_buf(saved.file_buf) end
   for _, buf in ipairs(saved.buffers) do
-    if vim.api.nvim_buf_is_valid(buf) then vim.api.nvim_buf_delete(buf, { force = true }) end
+    if vim.api.nvim_buf_is_valid(buf) and not vim.b[buf].pr_commit_workspace then
+      vim.api.nvim_buf_delete(buf, { force = true })
+    end
   end
   if review_buf and vim.api.nvim_buf_is_valid(review_buf) then vim.api.nvim_buf_delete(review_buf, { force = true }) end
   if saved.sidebar then M.open_review_buffer() end
@@ -5259,6 +5277,8 @@ end
 
 function M.setup(opts)
   M.config = vim.tbl_deep_extend("force", M.config, opts or {})
+  workspace.setup()
+  vim.api.nvim_set_hl(0, "PRReviewContextAdd", { default = true, link = "DiffAdd" })
 
   vim.api.nvim_create_user_command("PRReview", function()
     M.review_pr()
@@ -5437,8 +5457,19 @@ function M.setup(opts)
   vim.api.nvim_create_autocmd("BufEnter", {
     group = augroup,
     callback = function(args)
-      if commits.is_active() and (not vim.b[args.buf].pr_commit_path
-        or vim.b[args.buf].pr_commit_sha ~= commits.current().sha) then return end
+      local context = commits.current()
+      local in_workspace = context and vim.b[args.buf].pr_commit_workspace == context.checkout
+      if in_workspace then
+        local selected = false
+        for _, file in ipairs(M._review_files) do
+          if file.path == vim.b[args.buf].pr_commit_path then selected = true; break end
+        end
+        vim.b[args.buf].pr_commit_context = not selected or vim.b[args.buf].pr_commit_sha ~= context.sha
+        if vim.b[args.buf].pr_commit_context then M._buffer_jumped[args.buf] = true end
+      end
+      local outside_view = vim.b[args.buf].pr_commit_view and not in_workspace
+        and (not context or vim.b[args.buf].pr_commit_sha ~= context.sha)
+      if outside_view or (context and not vim.b[args.buf].pr_commit_path) then return end
       if vim.g.pr_review_number then
 
         M.load_comments_for_buffer(args.buf)
@@ -5447,10 +5478,8 @@ function M.setup(opts)
         -- Visual indicators (│) are only added when not in split mode (handled in load_changes_for_buffer)
         load_changes_for_buffer(args.buf)
 
-        -- Only load inline diff when NOT in split mode
-        if M._diff_view_mode ~= "split" then
-          load_inline_diff_for_buffer(args.buf)
-        else
+        load_inline_diff_for_buffer(args.buf)
+        if M._diff_view_mode == "split" then
           -- Auto-fix split when buffer is changed manually (not from our navigation)
           -- This fixes the issue when user switches buffers with :b or fzf
           if not M._opening_file then  -- Don't interfere with our own navigation
@@ -5493,6 +5522,7 @@ function M.setup(opts)
                       vim.defer_fn(function()
                         if M._diff_view_mode == "split" and vim.api.nvim_get_current_buf() == args.buf then
                           restore_unified_view()
+                          load_inline_diff_for_buffer(args.buf)
                         end
                       end, 50)
                     end
@@ -5561,6 +5591,7 @@ function M.setup(opts)
       M._buffer_comments[args.buf] = nil
       M._buffer_changes[args.buf] = nil
       M._buffer_hunks[args.buf] = nil
+      M._buffer_context_lines[args.buf] = nil
       M._buffer_stats[args.buf] = nil
     end,
   })
@@ -5868,6 +5899,7 @@ function M.cleanup_review_branch()
           vim.api.nvim_buf_clear_namespace(buf, ns_id, 0, -1)
           vim.api.nvim_buf_clear_namespace(buf, changes_ns_id, 0, -1)
           vim.api.nvim_buf_clear_namespace(buf, diff_ns_id, 0, -1)
+          vim.api.nvim_buf_clear_namespace(buf, context_ns_id, 0, -1)
           vim.api.nvim_buf_clear_namespace(buf, hunk_hints_ns_id, 0, -1)
           -- Delete buffer-local keymaps
           pcall(vim.keymap.del, "n", M.config.next_hunk_key, { buffer = buf })

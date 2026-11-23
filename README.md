@@ -71,14 +71,32 @@ floats, sidebar placement and navigation keys work in both modes.
 - `<CR>` in the file list opens a file; your configured next/previous file and
   hunk keys work in the diff panes.
 - `<localleader>cn` / `<localleader>cp` or `:PRNextCommit` / `:PRPrevCommit` move between commits.
-- `gd` in either diff pane looks up the definition through the current
-  working-tree language server. Snapshot positions are mapped to the source file,
-  including unsaved edits. `Ctrl-o` returns to the snapshot. If an expression was
-  removed or changed ambiguously, the plugin explains why it cannot resolve it.
+- Your normal LSP mappings work in commit files: definitions, references,
+  hover, type definitions, implementations, symbols, signature help, diagnostics,
+  semantic tokens and inlay hints, as supported by your configured server.
+- One shared workspace contains the full PR. Switching commits changes the
+  read-only file views without restarting its language server. `Ctrl-o` uses
+  normal jump history. The old split pane remains a diff preview, as in full PR mode.
+- PR additions from earlier commits remain highlighted with a context `│` marker;
+  selected-commit additions use `+`. Definition/reference destinations outside the
+  selected files show full-PR change highlights, labeled **PR context**, while the
+  commit selection and file list stay unchanged.
 - `c` opens the commit picker again.
 - `<C-e>` (or your configured review-buffer toggle key) hides/shows the file list.
 - `q` in a file or `:PRReviewMode` returns to the full PR review. `:PRReviewMode` also
   enters commit mode from the full PR view.
+
+Commit files use one cached, detached checkout of the PR head, with real file
+paths so your normal language servers attach. Historical file versions are
+read-only in-memory views; the rest of the language-server project remains at the
+full PR version. Switching commits reuses the same workspace, buffers and server.
+The first visit can take time to check out and index the project.
+
+The shared checkout lives under `stdpath("cache")/github-pr-reviewer/commits` and
+is retained for reuse. Historical source files and in-workspace jump targets are read-only.
+Rename, formatting, code actions and file writes cannot modify that checkout;
+mixed LSP edits involving it are rejected before applying any part. Dependencies
+and generated code must be available as with any normal project.
 
 Commit mode leaves the working tree and full PR review progress intact. Viewed
 status is tracked separately for each commit during the review. Use the

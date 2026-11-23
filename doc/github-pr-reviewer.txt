@@ -89,6 +89,32 @@ After installation, run `:helptags ALL` to generate help tags.
 7. Approve with |:PRApprove| or request changes with |:PRRequestChanges|
 8. Clean up with |:PRReviewCleanup|
 
+COMMIT MODE                                      *github-pr-reviewer-commits*
+
+During a review, press c in the review buffer, use Toggle Commit Mode in :PR,
+or run :PRReviewCommits. Select a commit to open a separate tab containing only
+its changed files and read-only side-by-side diffs against its first parent.
+The right pane contains that commit's snapshot, even for earlier PR commits.
+
+    :PRReviewCommits    Pick a PR commit (or choose another in commit mode)
+    :PRReviewMode       Toggle full PR / commit mode
+    :PRNextCommit       Review the next commit
+    :PRPrevCommit       Review the previous commit
+
+In commit mode:
+    <CR>               Open the selected file from the file list
+    ]C / [C            Next / previous commit (no wrapping)
+    c                  Choose another commit
+    q                  Return to the full PR review
+
+Configured next/previous file and hunk keys work in the diff panes. The review
+buffer toggle key focuses the commit's file list. Git's first-parent comparison
+is used for merge commits. Renames appear as deletion + addition. Empty commits
+show an empty file list. Commit mode does not change the checkout or viewed-file
+progress. Return to full PR mode to add line comments or suggestions, because
+historical lines may differ from the current PR diff. Use :PRRefresh if a commit
+is missing locally after the PR changes.
+
 ==============================================================================
 5. COMMANDS                                          *github-pr-reviewer-commands*
 

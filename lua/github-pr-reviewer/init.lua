@@ -3,6 +3,7 @@ local M = {}
 local github = require("github-pr-reviewer.github")
 local git = require("github-pr-reviewer.git")
 local ui = require("github-pr-reviewer.ui")
+local commits = require("github-pr-reviewer.commits")
 
 M.config = {
   branch_prefix = "reviewing_",
@@ -966,7 +967,7 @@ local function render_review_buffer()
 
   -- Header
   local cfg = M.config.review_buffer
-  table.insert(lines, "═══ PR Review ═══")
+  table.insert(lines, "═══ PR Review ═══  [c] Commit mode")
   table.insert(lines, "")
   table.insert(lines, string.format("[%s] Toggle | [q] Close", cfg.toggle_key))
   table.insert(lines,
@@ -1303,6 +1304,8 @@ end
 
 -- Setup keymaps for review buffer
 local function setup_review_buffer_keymaps(bufnr)
+  vim.keymap.set("n", "c", function() M.toggle_commit_mode() end,
+    { buffer = bufnr, desc = "Switch to commit mode" })
   local cfg = M.config.review_buffer
 
   -- Store the callback in a global table so it can be called
@@ -1364,6 +1367,7 @@ end
 
 -- Open or refresh review buffer
 function M.open_review_buffer(callback)
+  if commits.is_active() then commits.focus_files(); return end
   if not vim.g.pr_review_number then
     vim.notify("Not in review mode", vim.log.levels.WARN)
     return
@@ -1467,6 +1471,7 @@ end
 
 -- Toggle review buffer (open/close)
 function M.toggle_review_buffer()
+  if commits.is_active() then commits.focus_files(); return end
   if not vim.g.pr_review_number then
     vim.notify("Not in review mode", vim.log.levels.WARN)
     return
@@ -1770,6 +1775,7 @@ function M.prev_hunk()
 end
 
 function M.next_file()
+  if commits.is_active() then commits.file(1); return end
   -- Prevent concurrent file navigation operations
   if M._opening_file then
     return
@@ -1835,6 +1841,7 @@ function M.next_file()
 end
 
 function M.prev_file()
+  if commits.is_active() then commits.file(-1); return end
   -- Prevent concurrent file navigation operations
   if M._opening_file then
     return
@@ -3529,6 +3536,10 @@ local function input_reply_with_context(target_comment, all_comments, callback, 
 end
 
 function M.add_review_comment_with_selection()
+  if vim.b.pr_commit_view then
+    vim.notify("Return to full PR mode (q) to add line comments or suggestions", vim.log.levels.WARN)
+    return
+  end
   if not M._visual_selection then
     vim.notify("No visual selection captured", vim.log.levels.WARN)
     return
@@ -3580,6 +3591,10 @@ function M.add_review_comment_with_selection()
 end
 
 function M.add_pending_comment_with_selection()
+  if vim.b.pr_commit_view then
+    vim.notify("Return to full PR mode (q) to add line comments or suggestions", vim.log.levels.WARN)
+    return
+  end
   if not M._visual_selection then
     vim.notify("No visual selection captured", vim.log.levels.WARN)
     return
@@ -3639,6 +3654,10 @@ function M.add_pending_comment_with_selection()
 end
 
 function M.add_review_comment()
+  if vim.b.pr_commit_view then
+    vim.notify("Return to full PR mode (q) to add line comments or suggestions", vim.log.levels.WARN)
+    return
+  end
   local pr_number = vim.g.pr_review_number
   if not pr_number then
     vim.notify("Not in review mode", vim.log.levels.WARN)
@@ -3711,6 +3730,10 @@ function M.add_review_comment()
 end
 
 function M.add_pending_comment()
+  if vim.b.pr_commit_view then
+    vim.notify("Return to full PR mode (q) to add line comments or suggestions", vim.log.levels.WARN)
+    return
+  end
   local pr_number = vim.g.pr_review_number
   if not pr_number then
     vim.notify("Not in review mode", vim.log.levels.WARN)
@@ -5069,6 +5092,18 @@ function M._do_start_review(pr)
   end)
 end
 
+function M.toggle_commit_mode()
+  if commits.is_active() then
+    commits.close()
+  elseif vim.g.pr_review_number then
+    restore_unified_view()
+    close_float_wins()
+    commits.open()
+  else
+    vim.notify("Not in PR review mode", vim.log.levels.WARN)
+  end
+end
+
 function M.setup(opts)
   M.config = vim.tbl_deep_extend("force", M.config, opts or {})
 
@@ -5232,6 +5267,16 @@ function M.setup(opts)
     M.open_review_buffer()
   end, { desc = "Open PR review buffer" })
 
+  vim.api.nvim_create_user_command("PRReviewCommits", function()
+    if commits.is_active() then commits.open() else M.toggle_commit_mode() end
+  end, { desc = "Choose a PR commit to review" })
+  vim.api.nvim_create_user_command("PRReviewMode", M.toggle_commit_mode,
+    { desc = "Switch between full PR and commit review" })
+  vim.api.nvim_create_user_command("PRNextCommit", function() commits.step(1) end,
+    { desc = "Review the next PR commit" })
+  vim.api.nvim_create_user_command("PRPrevCommit", function() commits.step(-1) end,
+    { desc = "Review the previous PR commit" })
+
   -- Setup global navigation keymaps
   setup_global_review_keymaps()
 
@@ -5239,6 +5284,7 @@ function M.setup(opts)
   vim.api.nvim_create_autocmd("BufEnter", {
     group = augroup,
     callback = function(args)
+      if commits.is_active() then return end
       if vim.g.pr_review_number then
 
         M.load_comments_for_buffer(args.buf)
@@ -5500,6 +5546,7 @@ end
 
 -- Refresh the PR branch with latest changes
 function M.refresh_pr_branch()
+  commits.close()
   local pr_number = vim.g.pr_review_number
   if not pr_number then
     vim.notify("Not in review mode", vim.log.levels.WARN)
@@ -5634,6 +5681,7 @@ function M.cleanup_review_branch()
 
   git.cleanup_review(current, target, function(ok, err)
     if ok then
+      commits.close()
       delete_session()
       stop_update_polling()
       vim.g.pr_review_number = nil
@@ -5894,6 +5942,7 @@ function M.show_review_menu()
       {
         title = "General",
         items = {
+          { key = "C", desc = "Toggle Commit Mode", cmd = function() M.toggle_commit_mode() end },
           { key = "b", desc = "Toggle Review Buffer", cmd = function() M.toggle_review_buffer() end },
           { key = "f", desc = "Refresh PR Branch",    cmd = function() M.refresh_pr_branch() end },
         }

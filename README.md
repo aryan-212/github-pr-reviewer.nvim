@@ -31,6 +31,7 @@ It is a experimental project and may contain bugs. Use at your own risk.
 - ✅ **Fork PR support** - Automatically handles PRs from forks
 - ✅ **Review requests** - List PRs where you're requested as reviewer
 - ✅ **Review buffer** - Interactive file browser with foldable directories
+- ✅ **Commit mode** - Review one PR commit at a time, against its first parent
 - ✅ **Split diff view** - Toggle between unified and split (side-by-side) diff view
 - ✅ **Change tracking** - See your progress with floating indicators (toggle on/off)
 - ✅ **Inline diff** - Built-in diff visualization (no gitsigns required)
@@ -57,6 +58,28 @@ It is a experimental project and may contain bugs. Use at your own risk.
 - 🔍 **File previews** - See file content and context when selecting comments
 - 🎨 **Smart formatting** - Shows file paths, authors, status, and comment previews
 - ⌨️ **Keyboard-driven** - Efficient navigation with configurable keybindings
+
+## Review one commit at a time
+
+During a PR review, press `c` in the review file list, choose **Toggle Commit
+Mode** in `:PR`, or run `:PRReviewCommits`. Pick a commit by its SHA and subject.
+A separate tab shows only that commit's changed files and a read-only,
+side-by-side diff against its first parent, including the file contents at that
+commit rather than the latest PR version.
+
+- `<CR>` in the file list opens a file; your configured next/previous file and
+  hunk keys work in the diff panes.
+- `]C` / `[C` or `:PRNextCommit` / `:PRPrevCommit` move between commits.
+- `c` opens the commit picker again.
+- `q` or `:PRReviewMode` returns to the full PR review. `:PRReviewMode` also
+  enters commit mode from the full PR view.
+
+Commit mode leaves the working tree and full PR review progress intact. Use the
+full PR view to add line comments or code suggestions; historical line numbers
+can differ from the PR's current diff. Renames appear as a deleted path and an
+added path. Merge commits compare against their first parent, and empty commits
+show an empty file list. If a commit is unavailable locally after a PR update,
+run `:PRRefresh` and reopen commit mode.
 
 ## Requirements
 

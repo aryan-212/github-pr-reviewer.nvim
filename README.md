@@ -63,19 +63,21 @@ It is a experimental project and may contain bugs. Use at your own risk.
 
 During a PR review, press `c` in the review file list, choose **Toggle Commit
 Mode** in `:PR`, or run `:PRReviewCommits`. Pick a commit by its SHA and subject.
-A separate tab shows only that commit's changed files and a read-only,
-side-by-side diff against its first parent, including the file contents at that
-commit rather than the latest PR version.
+The existing PR review UI switches to that commit's changed files and its
+read-only snapshot. Unified/inline and split diffs compare that snapshot against
+the commit's first parent. The same grouped file browser, viewed filters, stats,
+floats, sidebar placement and navigation keys work in both modes.
 
 - `<CR>` in the file list opens a file; your configured next/previous file and
   hunk keys work in the diff panes.
 - `<localleader>cn` / `<localleader>cp` or `:PRNextCommit` / `:PRPrevCommit` move between commits.
 - `c` opens the commit picker again.
 - `<C-e>` (or your configured review-buffer toggle key) hides/shows the file list.
-- `q` or `:PRReviewMode` returns to the full PR review. `:PRReviewMode` also
+- `q` in a file or `:PRReviewMode` returns to the full PR review. `:PRReviewMode` also
   enters commit mode from the full PR view.
 
-Commit mode leaves the working tree and full PR review progress intact. Use the
+Commit mode leaves the working tree and full PR review progress intact. Viewed
+status is tracked separately for each commit during the review. Use the
 full PR view to add line comments or code suggestions; historical line numbers
 can differ from the PR's current diff. Renames appear as a deleted path and an
 added path. Merge commits compare against their first parent, and empty commits

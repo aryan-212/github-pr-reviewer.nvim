@@ -102,7 +102,7 @@ local function save_session()
     base_branch = vim.g.pr_review_base_branch,
     previous_branch = vim.g.pr_review_previous_branch,
     modified_files = vim.g.pr_review_modified_files,
-    viewed_files = M._viewed_files,
+    viewed_files = M._commit_session and M._commit_session.fields._viewed_files or M._viewed_files,
     pending_comments = M._local_pending_comments,
     drafts = M._drafts,
     cwd = vim.fn.getcwd(),
@@ -142,6 +142,18 @@ end
 
 -- Forward declarations
 local get_inline_diff
+
+local function hunk_stats(hunks)
+  local stats = { additions = 0, modifications = 0, deletions = 0 }
+  for _, hunk in ipairs(hunks) do
+    local added, removed = #hunk.added_lines, #hunk.removed_lines
+    local modified = math.min(added, removed)
+    stats.modifications = stats.modifications + modified
+    stats.additions = stats.additions + added - modified
+    stats.deletions = stats.deletions + removed - modified
+  end
+  return stats
+end
 
 -- Local pending comments management (stored locally, not on GitHub)
 local function generate_local_comment_id()
@@ -340,32 +352,7 @@ local function collect_pr_files(callback)
 
           for _, file in ipairs(files) do
             get_inline_diff(file.path, file.status, function(hunks)
-              if hunks and #hunks > 0 then
-                local additions = 0
-                local deletions = 0
-                local modifications = 0
-
-                for _, hunk in ipairs(hunks) do
-                  local added = #hunk.added_lines
-                  local removed = #hunk.removed_lines
-
-                  if added > 0 and removed > 0 then
-                    modifications = modifications + math.min(added, removed)
-                    additions = additions + math.max(0, added - removed)
-                    deletions = deletions + math.max(0, removed - added)
-                  elseif added > 0 then
-                    additions = additions + added
-                  elseif removed > 0 then
-                    deletions = deletions + removed
-                  end
-                end
-
-                file.stats = {
-                  additions = additions,
-                  modifications = modifications,
-                  deletions = deletions,
-                }
-              end
+              file.stats = hunk_stats(hunks or {})
 
               pending = pending - 1
               if pending == 0 then
@@ -382,6 +369,7 @@ local function collect_pr_files(callback)
 end
 
 local function get_relative_path(bufnr)
+  if vim.b[bufnr].pr_commit_path then return vim.b[bufnr].pr_commit_path end
   local full_path = vim.api.nvim_buf_get_name(bufnr)
 
   -- Remove [DELETED] suffix if present
@@ -395,8 +383,11 @@ local function get_relative_path(bufnr)
 end
 
 local function get_changed_lines_for_file(file_path, status, callback)
+  local context = commits.current()
   local cmd
-  if status == "N" then
+  if context then
+    cmd = { "git", "diff", "--no-ext-diff", "--no-renames", "--unified=0", context.parent, context.sha, "--", file_path }
+  elseif status == "N" then
     -- For new/untracked files, compare with /dev/null
     cmd = string.format("git diff --unified=0 --no-index /dev/null -- %s", vim.fn.shellescape(file_path))
   else
@@ -412,7 +403,7 @@ local function get_changed_lines_for_file(file_path, status, callback)
         for _, line in ipairs(data) do
           local start_line, count = line:match("^@@%s+%-%d+[,%d]*%s+%+(%d+),?(%d*)%s+@@")
           if start_line then
-            start_line = tonumber(start_line)
+            start_line = math.max(1, tonumber(start_line))
             count = tonumber(count) or 1
             if count == 0 then count = 1 end
             for i = 0, count - 1 do
@@ -448,7 +439,7 @@ local function get_changed_lines_for_file(file_path, status, callback)
       end
 
       vim.schedule(function()
-        callback(unique_lines, hunks)
+        if context == commits.current() then callback(unique_lines, hunks) end
       end)
     end,
   })
@@ -458,9 +449,12 @@ end
 local update_changes_float
 
 get_inline_diff = function(file_path, status, callback)
+  local context = commits.current()
   -- For new/untracked files, use a different command to get all lines
   local cmd
-  if status == "A" or status == "N" then
+  if context then
+    cmd = { "git", "diff", "--no-ext-diff", "--no-renames", "--unified=0", context.parent, context.sha, "--", file_path }
+  elseif status == "A" or status == "N" then
     cmd = string.format("git diff --unified=0 --no-index /dev/null -- %s", vim.fn.shellescape(file_path))
   else
     local merge_base = vim.g.pr_review_merge_base
@@ -513,7 +507,7 @@ get_inline_diff = function(file_path, status, callback)
       end
 
       vim.schedule(function()
-        callback(hunks)
+        if context == commits.current() then callback(hunks) end
       end)
     end,
   })
@@ -608,34 +602,7 @@ local function load_inline_diff_for_buffer(bufnr)
 
   get_inline_diff(file_path, status, function(hunks)
     if hunks and #hunks > 0 then
-      -- Calculate stats
-      local additions = 0
-      local deletions = 0
-      local modifications = 0
-
-      for _, hunk in ipairs(hunks) do
-        local added = #hunk.added_lines
-        local removed = #hunk.removed_lines
-
-        if added > 0 and removed > 0 then
-          -- Lines were modified
-          modifications = modifications + math.min(added, removed)
-          additions = additions + math.max(0, added - removed)
-          deletions = deletions + math.max(0, removed - added)
-        elseif added > 0 then
-          -- Only additions
-          additions = additions + added
-        elseif removed > 0 then
-          -- Only deletions
-          deletions = deletions + removed
-        end
-      end
-
-      M._buffer_stats[bufnr] = {
-        additions = additions,
-        deletions = deletions,
-        modifications = modifications,
-      }
+      M._buffer_stats[bufnr] = hunk_stats(hunks)
 
       vim.schedule(function()
         if vim.api.nvim_buf_is_valid(bufnr) then
@@ -692,11 +659,13 @@ local function create_split_view(current_bufnr, file_path)
   table.insert(attempts, string.format("master:%s", file_path))
   table.insert(attempts, string.format("HEAD~1:%s", file_path))
 
+  local context = commits.current()
+  if context then attempts = { context.parent .. ":" .. file_path } end
   local base_content
   local success = false
 
   for _, attempt in ipairs(attempts) do
-    local cmd = "git show " .. attempt
+    local cmd = { "git", "show", attempt }
     base_content = vim.fn.systemlist(cmd)
     if vim.v.shell_error == 0 then
       success = true
@@ -717,6 +686,8 @@ local function create_split_view(current_bufnr, file_path)
   vim.bo[base_buf].filetype = vim.bo[current_bufnr].filetype
   vim.bo[base_buf].buftype = "nofile"
   vim.bo[base_buf].modifiable = false
+  vim.b[base_buf].pr_commit_view = context ~= nil
+  if context then commits.attach(base_buf) end
 
   -- Set buffer name - delete any existing buffer with this name first
   local buf_name = string.format("[BEFORE] %s", file_path)
@@ -813,8 +784,12 @@ local function restore_unified_view()
     vim.api.nvim_set_current_win(state.right_win)
   end
 
+  M._diff_view_mode = "unified"
+
   -- Reload inline diff for the buffer
-  if state.current_buf and vim.api.nvim_buf_is_valid(state.current_buf) then
+  if state.current_buf and vim.api.nvim_buf_is_valid(state.current_buf)
+    and (not vim.b[state.current_buf].pr_commit_view or (commits.current()
+      and vim.b[state.current_buf].pr_commit_sha == commits.current().sha)) then
     load_inline_diff_for_buffer(state.current_buf)
   end
 
@@ -888,8 +863,10 @@ function M.fix_vsplit()
     local bufnr = vim.api.nvim_get_current_buf()
     vim.api.nvim_buf_clear_namespace(bufnr, -1, 0, -1)  -- -1 = all namespaces
 
-    -- Reload the file to clear internal Vim state
-    vim.cmd("edit " .. vim.fn.fnameescape(file_path))
+    -- Historical buffers already contain the selected snapshot.
+    if not vim.b[current_bufnr].pr_commit_view then
+      vim.cmd("edit " .. vim.fn.fnameescape(file_path))
+    end
   end
 
   -- Use defer_fn with 50ms delay (same as C-h/C-l navigation)
@@ -967,7 +944,9 @@ local function render_review_buffer()
 
   -- Header
   local cfg = M.config.review_buffer
-  table.insert(lines, "═══ PR Review ═══  [c] Commit mode")
+  local context = commits.current()
+  table.insert(lines, context and string.format("═══ Commit %d/%d: %s ═══", context.index,
+    #context.commits, context.sha:sub(1, 8)) or "═══ PR Review ═══  [c] Commit mode")
   table.insert(lines, "")
   table.insert(lines, string.format("[%s] Toggle | [q] Close", cfg.toggle_key))
   table.insert(lines,
@@ -977,6 +956,13 @@ local function render_review_buffer()
     string.format("Open: [<CR>] Current  [%s] Split  [%s] VSplit", cfg.open_split_key, cfg.open_vsplit_key))
   table.insert(lines, string.format("Sort: %s | Filter: %s", M._review_sort or cfg.sort_by, M._review_filter))
   table.insert(lines, "")
+
+  if context then
+    table.insert(lines, context.subject)
+    table.insert(lines, "[c] Choose commit | :PRReviewMode Full PR")
+    if #M._review_files == 0 then table.insert(lines, "No file changes against first parent") end
+    table.insert(lines, "")
+  end
 
   -- Filter files based on current filter
   local filtered_files = {}
@@ -1175,7 +1161,33 @@ local function open_file_safe(file, split_cmd)
     end
   end
 
-  if file.status == "D" then
+  local context = commits.current()
+  if context then
+    local key = context.sha .. ":" .. file.path
+    local existing = M._commit_session.file_buffers[key]
+    if existing and vim.api.nvim_buf_is_valid(existing) then
+      vim.api.nvim_set_current_buf(existing)
+      return
+    end
+    local ok, content = pcall(commits.content, file)
+    if not ok then
+      vim.notify("Cannot load commit file: " .. content, vim.log.levels.ERROR)
+      return
+    end
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_name(buf, "pr-commit://" .. context.sha .. "/" .. file.path .. "?buffer=" .. buf)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, content)
+    vim.b[buf].pr_commit_view = true
+    vim.b[buf].pr_commit_path = file.path
+    vim.b[buf].pr_commit_sha = context.sha
+    vim.bo[buf].modifiable = false
+    table.insert(M._commit_session.buffers, buf)
+    M._commit_session.file_buffers[key] = buf
+    M._buffer_stats[buf] = file.stats
+    vim.api.nvim_set_current_buf(buf)
+    vim.bo[buf].filetype = vim.filetype.match({ filename = file.path }) or ""
+    commits.attach(buf)
+  elseif file.status == "D" then
     -- Check if buffer already exists
     local deleted_buf_name = file.path .. " [DELETED]"
     local existing_buf = vim.fn.bufnr(deleted_buf_name)
@@ -1350,11 +1362,13 @@ local function setup_review_buffer_keymaps(bufnr)
       file.viewed = true
       M._viewed_files[file.path] = true
       save_session()
-      render_review_buffer()
+      M.refresh_review_buffer()
       -- Move to next file
       vim.cmd("normal! j")
     end
   end, { buffer = bufnr, silent = true, noremap = true, nowait = true, desc = "Mark file as viewed" })
+
+  if commits.current() then commits.attach(bufnr, true) end
 
   -- Close buffer
   vim.keymap.set("n", "q", function()
@@ -1367,14 +1381,13 @@ end
 
 -- Open or refresh review buffer
 function M.open_review_buffer(callback)
-  if commits.is_active() then commits.focus_files(); return end
   if not vim.g.pr_review_number then
     vim.notify("Not in review mode", vim.log.levels.WARN)
     return
   end
 
   -- Collect files if not already collected
-  if #M._review_files == 0 then
+  if #M._review_files == 0 and not commits.current() then
     collect_pr_files(function(files)
       M._review_files = files
       M.open_review_buffer(callback) -- Recursive call after files are loaded
@@ -1387,7 +1400,8 @@ function M.open_review_buffer(callback)
     M._review_buffer = vim.api.nvim_create_buf(false, true)
 
     -- Try to set name, if it fails (buffer already exists), wipe the old one
-    local success, err = pcall(vim.api.nvim_buf_set_name, M._review_buffer, "PR Review")
+    local name = commits.current() and "PR Review [commit]" or "PR Review"
+    local success, err = pcall(vim.api.nvim_buf_set_name, M._review_buffer, name)
     if not success then
       -- Find and delete the existing buffer with this name
       for _, buf in ipairs(vim.api.nvim_list_bufs()) do
@@ -1396,7 +1410,7 @@ function M.open_review_buffer(callback)
         end
       end
       -- Try again
-      vim.api.nvim_buf_set_name(M._review_buffer, "PR Review")
+      vim.api.nvim_buf_set_name(M._review_buffer, name)
     end
 
     vim.bo[M._review_buffer].buftype = "nofile"
@@ -1471,7 +1485,6 @@ end
 
 -- Toggle review buffer (open/close)
 function M.toggle_review_buffer()
-  if commits.is_active() then commits.toggle_files(); return end
   if not vim.g.pr_review_number then
     vim.notify("Not in review mode", vim.log.levels.WARN)
     return
@@ -1572,6 +1585,10 @@ update_changes_float = function()
 
   -- FLOAT 1: General info (file x/total)
   local general_lines = {}
+  local context = commits.current()
+  if context then
+    table.insert(general_lines, string.format(" Commit %d/%d %s ", context.index, #context.commits, context.sha:sub(1, 8)))
+  end
   if M.config.show_icons then
     table.insert(general_lines, string.format(" 📁 File %d/%d ", file_idx, total_files))
   else
@@ -1775,7 +1792,6 @@ function M.prev_hunk()
 end
 
 function M.next_file()
-  if commits.is_active() then commits.file(1); return end
   -- Prevent concurrent file navigation operations
   if M._opening_file then
     return
@@ -1841,7 +1857,6 @@ function M.next_file()
 end
 
 function M.prev_file()
-  if commits.is_active() then commits.file(-1); return end
   -- Prevent concurrent file navigation operations
   if M._opening_file then
     return
@@ -2452,6 +2467,8 @@ end
 
 function M.load_comments_for_buffer(bufnr, force_reload)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
+
+  if vim.b[bufnr].pr_commit_view then return end
 
   if not M.config.show_comments then
     return
@@ -5092,12 +5109,103 @@ function M._do_start_review(pr)
   end)
 end
 
+local review_state_keys = {
+  "_review_buffer", "_review_window", "_review_files", "_review_files_ordered", "_review_filter", "_review_sort",
+  "_viewed_files", "_collapsed_dirs", "_buffer_comments", "_buffer_changes", "_buffer_hunks", "_buffer_stats",
+  "_buffer_jumped", "_buffer_keymaps_saved",
+}
+
+function M._show_commit(context)
+  local was_split = M._diff_view_mode == "split" or (M._commit_session and M._commit_session.empty_was_split)
+  restore_unified_view()
+  close_float_wins()
+  if not M._commit_session then
+    local saved = { fields = {}, buffers = {}, file_buffers = {}, diff_mode = was_split,
+      file_buf = vim.api.nvim_get_current_buf(), file_win = vim.api.nvim_get_current_win(),
+      sidebar = M._review_window and vim.api.nvim_win_is_valid(M._review_window) }
+    if saved.file_buf == M._review_buffer then
+      for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+        if win ~= M._review_window then
+          saved.file_win, saved.file_buf = win, vim.api.nvim_win_get_buf(win)
+          break
+        end
+      end
+    end
+    for _, key in ipairs(review_state_keys) do saved.fields[key] = M[key] end
+    if saved.sidebar then vim.api.nvim_win_close(M._review_window, true) end
+    M._commit_session = saved
+    M._review_buffer, M._review_window = nil, nil
+    M._collapsed_dirs = {}
+    M._buffer_comments, M._buffer_changes, M._buffer_hunks, M._buffer_stats = {}, {}, {}, {}
+    M._buffer_jumped, M._buffer_keymaps_saved = {}, {}
+    vim.api.nvim_set_current_win(saved.file_win)
+  end
+  if vim.api.nvim_get_current_win() == M._review_window then
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+      if win ~= M._review_window then vim.api.nvim_set_current_win(win); break end
+    end
+  end
+  local sidebar = M._review_window and vim.api.nvim_win_is_valid(M._review_window)
+  if M._review_buffer == nil then sidebar = M._commit_session.sidebar end
+  M._review_files, M._review_files_ordered, M._viewed_files = context.files, {}, context.viewed
+  M._opening_file = false
+  for _, file in ipairs(context.files) do
+    get_inline_diff(file.path, file.status, function(hunks)
+      if commits.current() ~= context then return end
+      file.stats = hunk_stats(hunks or {})
+      local buf = M._commit_session.file_buffers[context.sha .. ":" .. file.path]
+      if buf and vim.api.nvim_buf_is_valid(buf) then M._buffer_stats[buf] = file.stats end
+      M.refresh_review_buffer()
+    end)
+  end
+  M._commit_session.empty_was_split = #context.files == 0 and was_split or false
+  -- An empty commit must clear the previous commit's content too.
+  if #context.files == 0 then
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.b[buf].pr_commit_view = true
+    vim.bo[buf].modifiable = false
+    commits.attach(buf)
+    table.insert(M._commit_session.buffers, buf)
+    vim.api.nvim_set_current_buf(buf)
+  end
+  M.open_review_buffer(function()
+    if #context.files > 0 then
+      open_file_safe(M._review_files_ordered[1] or context.files[1])
+      if was_split then M.toggle_diff_view() end
+    end
+  end)
+  if not sidebar and M._review_window and vim.api.nvim_win_is_valid(M._review_window) then
+    vim.api.nvim_win_close(M._review_window, true)
+    M._review_window = nil
+  end
+end
+
+function M._close_commit_view()
+  local saved = M._commit_session
+  if not saved then return end
+  restore_unified_view()
+  close_float_wins()
+  if M._review_window and vim.api.nvim_win_is_valid(M._review_window) then
+    vim.api.nvim_win_close(M._review_window, true)
+  end
+  local review_buf = M._review_buffer
+  for _, key in ipairs(review_state_keys) do M[key] = saved.fields[key] end
+  M._commit_session = nil
+  M._review_window = nil
+  if vim.api.nvim_win_is_valid(saved.file_win) then vim.api.nvim_set_current_win(saved.file_win) end
+  if vim.api.nvim_buf_is_valid(saved.file_buf) then vim.api.nvim_set_current_buf(saved.file_buf) end
+  for _, buf in ipairs(saved.buffers) do
+    if vim.api.nvim_buf_is_valid(buf) then vim.api.nvim_buf_delete(buf, { force = true }) end
+  end
+  if review_buf and vim.api.nvim_buf_is_valid(review_buf) then vim.api.nvim_buf_delete(review_buf, { force = true }) end
+  if saved.sidebar then M.open_review_buffer() end
+  if saved.diff_mode then M.toggle_diff_view() end
+end
+
 function M.toggle_commit_mode()
   if commits.is_active() then
     commits.close()
   elseif vim.g.pr_review_number then
-    restore_unified_view()
-    close_float_wins()
     commits.open()
   else
     vim.notify("Not in PR review mode", vim.log.levels.WARN)
@@ -5284,7 +5392,8 @@ function M.setup(opts)
   vim.api.nvim_create_autocmd("BufEnter", {
     group = augroup,
     callback = function(args)
-      if commits.is_active() then return end
+      if commits.is_active() and (not vim.b[args.buf].pr_commit_path
+        or vim.b[args.buf].pr_commit_sha ~= commits.current().sha) then return end
       if vim.g.pr_review_number then
 
         M.load_comments_for_buffer(args.buf)

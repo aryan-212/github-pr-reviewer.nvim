@@ -92,9 +92,10 @@ After installation, run `:helptags ALL` to generate help tags.
 COMMIT MODE                                      *github-pr-reviewer-commits*
 
 During a review, press c in the review buffer, use Toggle Commit Mode in :PR,
-or run :PRReviewCommits. Select a commit to open a separate tab containing only
-its changed files and read-only side-by-side diffs against its first parent.
-The right pane contains that commit's snapshot, even for earlier PR commits.
+or run :PRReviewCommits. The same review UI switches to the selected commit's
+files and read-only snapshot. Unified/inline and split views compare against its
+first parent. Directory grouping, viewed filters, stats, floats, sidebar settings
+and file/hunk navigation use the same UI and commands as full PR review.
 
     :PRReviewCommits    Pick a PR commit (or choose another in commit mode)
     :PRReviewMode       Toggle full PR / commit mode
@@ -105,13 +106,14 @@ In commit mode:
     <CR>               Open the selected file from the file list
     <localleader>cn / <localleader>cp            Next / previous commit (no wrapping)
     c                  Choose another commit
-    q                  Return to the full PR review
+    q (in a file)      Return to the full PR review
+    q (in sidebar)     Close the sidebar, as in full PR mode
 
 Configured next/previous file and hunk keys work in the diff panes. The review
 buffer toggle key hides/shows the commit's file list. Git's first-parent comparison
 is used for merge commits. Renames appear as deletion + addition. Empty commits
-show an empty file list. Commit mode does not change the checkout or viewed-file
-progress. Return to full PR mode to add line comments or suggestions, because
+show an empty file list. Commit mode does not change the checkout or full PR viewed-file
+progress. Each commit has its own viewed status during the review. Return to full PR mode to add line comments or suggestions, because
 historical lines may differ from the current PR diff. Use :PRRefresh if a commit
 is missing locally after the PR changes.
 

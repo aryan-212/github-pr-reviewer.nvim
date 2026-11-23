@@ -3,6 +3,9 @@ vim.opt.rtp:append(vim.fn.getcwd())
 local root = vim.fn.tempname()
 vim.fn.mkdir(root, "p")
 local original_cwd = vim.fn.getcwd()
+local original_data_home = vim.env.XDG_DATA_HOME
+local test_data_home = vim.fn.tempname()
+vim.env.XDG_DATA_HOME = test_data_home
 local system = vim.system
 local select = vim.ui.select
 local notify = vim.notify
@@ -20,18 +23,6 @@ end
 local function write(path, text)
   vim.fn.writefile(text, path)
 end
-local function check_buffer(part, expected)
-  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-    local buf = vim.api.nvim_win_get_buf(win)
-    if vim.api.nvim_buf_get_name(buf):find(part, 1, true) then
-      assert(vim.deep_equal(vim.api.nvim_buf_get_lines(buf, 0, -1, false), expected),
-        vim.inspect({ part, vim.api.nvim_buf_get_lines(buf, 0, -1, false), expected }))
-      assert(not vim.bo[buf].modifiable)
-      return buf
-    end
-  end
-  error("Missing buffer: " .. part)
-end
 local ok, err = xpcall(function()
   vim.cmd.cd(root)
   git("init", "-q")
@@ -40,10 +31,16 @@ local ok, err = xpcall(function()
   write("shared.txt", { "base" })
   write("removed.txt", { "remove me" })
   write("old name.txt", { "renamed content" })
+  local separate = {}
+  for i = 1, 20 do separate[i] = "line " .. i end
+  write("separate.txt", separate)
   git("add", ".")
   git("commit", "-qm", "base")
   write("shared.txt", { "first commit" })
   write("new file.txt", { "new content" })
+  table.remove(separate, 1)
+  table.insert(separate, "added at end")
+  write("separate.txt", separate)
   git("rm", "removed.txt")
   git("mv", "old name.txt", "new name.txt")
   git("add", ".")
@@ -85,80 +82,151 @@ local ok, err = xpcall(function()
     assert(opts.format_item(items[1]):find("first", 1, true))
     callback(items[choice], choice)
   end
-  require("github-pr-reviewer").setup({ show_floats = false })
-  require("github-pr-reviewer")._viewed_files = { ["shared.txt"] = true }
+  local reviewer = require("github-pr-reviewer")
+  reviewer.setup({ show_floats = false, show_comments = false, review_buffer = { width = 35 } })
+  reviewer._viewed_files = { ["shared.txt"] = true }
+  reviewer._review_files = { { path = "shared.txt", status = "M", viewed = true,
+    stats = { additions = 0, modifications = 1, deletions = 0 } } }
   vim.g.pr_review_number = 42
+  vim.g.pr_review_merge_base = git("rev-parse", first .. "^1")
+  local original_files, original_viewed = reviewer._review_files, reviewer._viewed_files
+  local original_buf = vim.api.nvim_get_current_buf()
+  reviewer.open_review_buffer()
+  local original_sidebar = reviewer._review_buffer
   local original_tab = vim.api.nvim_get_current_tabpage()
   vim.cmd("PRReviewMode")
   assert(vim.wait(1000, commits.is_active))
-  -- Keep native diff-hunk navigation; commit shortcuts are buffer-local.
-  assert(vim.fn.maparg("]c", "n") == "")
-  assert(vim.fn.maparg("[c", "n") == "")
-  for _, key in ipairs({ "<localleader>cn", "<localleader>cp", "c", "q" }) do
-    assert(vim.fn.maparg(key, "n", false, true).buffer == 1)
-    for _, mapping in ipairs(vim.api.nvim_get_keymap("n")) do
-      assert(mapping.lhs ~= key, "Commit shortcut leaked globally: " .. key)
-    end
+  assert(vim.api.nvim_get_current_tabpage() == original_tab, "Commit review should use the same tab")
+  local function sidebar_text()
+    return table.concat(vim.api.nvim_buf_get_lines(reviewer._review_buffer, 0, -1, false), "\n")
   end
-  check_buffer("/before/new file.txt", { "" })
-  check_buffer("/after/new file.txt", { "new content" })
-  -- Walk all files, including a rename represented as addition + deletion.
-  local seen = {}
-  for _ = 1, 6 do
-    local name = vim.api.nvim_buf_get_name(0)
-    seen[name:match("/after/(.-)%?buffer=")] = true
-    if name:find("/after/shared.txt", 1, true) then
-      check_buffer("/before/shared.txt", { "base" })
-      check_buffer("/after/shared.txt", { "first commit" })
-    elseif name:find("/after/removed.txt", 1, true) then
-      check_buffer("/before/removed.txt", { "remove me" })
-      check_buffer("/after/removed.txt", { "" })
-    end
-    commits.file(1)
-  end
-  for _, path in ipairs({ "shared.txt", "removed.txt", "old name.txt", "new name.txt", "new file.txt" }) do
-    assert(seen[path], "Missing changed file " .. path)
-  end
-  -- The configured sidebar key must hide/show, from both list and diff panes.
-  local function toggle_sidebar()
-    local mapping = vim.fn.maparg("<C-e>", "n", false, true)
-    assert(mapping.desc == "Toggle commit file list")
+  assert(sidebar_text():find("Filters:", 1, true))
+  assert(sidebar_text():find("Sort:", 1, true))
+  assert(sidebar_text():find("📁 ./", 1, true))
+  assert(sidebar_text():find(first:sub(1, 8), 1, true))
+  assert(not reviewer._viewed_files["shared.txt"], "Full PR progress must not leak into commit progress")
+  local function sidebar_key(key)
+    vim.api.nvim_set_current_win(reviewer._review_window)
+    local mapping = vim.fn.maparg(key, "n", false, true)
+    assert(mapping.callback, key)
     mapping.callback()
   end
-  assert(#vim.api.nvim_tabpage_list_wins(0) == 3)
-  toggle_sidebar()
-  assert(#vim.api.nvim_tabpage_list_wins(0) == 2)
-  commits.file(1)
-  assert(#vim.api.nvim_tabpage_list_wins(0) == 2)
-  toggle_sidebar()
-  assert(#vim.api.nvim_tabpage_list_wins(0) == 3)
-  assert(vim.api.nvim_buf_get_name(0):find("pr-commit://files/", 1, true))
-  toggle_sidebar()
-  assert(#vim.api.nvim_tabpage_list_wins(0) == 2)
+  local function open_file(path)
+    reviewer.open_review_buffer()
+    for line, item in pairs(vim.b[reviewer._review_buffer].pr_file_map) do
+      if type(item) == "table" and item.path == path and not item.is_directory then
+        vim.api.nvim_set_current_win(reviewer._review_window)
+        vim.api.nvim_win_set_cursor(0, { tonumber(line), 0 })
+        _G._pr_reviewer_open_file()
+        assert(vim.wait(1000, function() return not reviewer._opening_file end))
+        assert(vim.b.pr_commit_path == path)
+        return vim.api.nvim_get_current_buf()
+      end
+    end
+    error("File missing from shared sidebar: " .. path)
+  end
+  local function snapshot(path, expected)
+    local buf = open_file(path)
+    assert(vim.deep_equal(vim.api.nvim_buf_get_lines(buf, 0, -1, false), expected), path)
+    assert(not vim.bo[buf].modifiable)
+    assert(vim.wait(1000, function() return reviewer._buffer_hunks[buf] ~= nil end), path)
+    return buf
+  end
+  snapshot("new file.txt", { "new content" })
+  snapshot("new name.txt", { "renamed content" })
+  snapshot("old name.txt", { "" })
+  snapshot("removed.txt", { "" })
+  local buf = snapshot("shared.txt", { "first commit" })
+  assert(reviewer._review_files_ordered[1].stats)
+  assert(vim.wait(1000, function() return reviewer._buffer_stats[buf].modifications == 1 end))
+  for _, file in ipairs(reviewer._review_files) do
+    if file.path == "separate.txt" then
+      assert(vim.wait(1000, function() return file.stats.additions == 1 and file.stats.deletions == 1 end))
+      assert(file.stats.modifications == 0)
+    end
+  end
+  assert(open_file("shared.txt") == buf, "Repeated opens must reuse the snapshot buffer")
+  vim.o.columns, vim.o.lines = 180, 60
+  reviewer.toggle_floats()
+  assert(vim.wait(1000, function() return reviewer._float_win_general
+    and vim.api.nvim_win_is_valid(reviewer._float_win_general) end))
+  local float_text = table.concat(vim.api.nvim_buf_get_lines(
+    vim.api.nvim_win_get_buf(reviewer._float_win_general), 0, -1, false), "\n")
+  assert(float_text:find(first:sub(1, 8), 1, true))
+  reviewer.toggle_floats()
+  local ns = vim.api.nvim_create_namespace("pr_review_diff")
+  assert(vim.wait(1000, function() return #vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, {}) > 0 end))
+  -- Shared directory collapse, viewed actions and filters.
+  vim.api.nvim_set_current_win(reviewer._review_window)
+  for line, item in pairs(vim.b[reviewer._review_buffer].pr_file_map) do
+    if type(item) == "table" and item.is_directory then
+      vim.api.nvim_win_set_cursor(0, { tonumber(line), 0 })
+      _G._pr_reviewer_open_file()
+      assert(#reviewer._review_files_ordered == 0)
+      _G._pr_reviewer_open_file()
+      break
+    end
+  end
+  open_file("shared.txt")
+  vim.api.nvim_set_current_win(reviewer._review_window)
+  sidebar_key("m")
+  assert(reviewer._viewed_files["shared.txt"])
+  sidebar_key("fv")
+  assert(#reviewer._review_files_ordered == 1)
+  sidebar_key("fn")
+  assert(#reviewer._review_files_ordered == 5)
+  sidebar_key("fa")
+  assert(#reviewer._review_files_ordered == 6)
+  open_file("shared.txt")
+  reviewer.prev_file()
+  assert(vim.b.pr_commit_path == "separate.txt")
+  reviewer.next_file()
+  assert(vim.b.pr_commit_path == "shared.txt")
+  reviewer.toggle_diff_view()
+  assert(reviewer._diff_view_mode == "split")
+  reviewer.prev_file()
+  assert(vim.wait(1000, function() return not reviewer._opening_file end))
+  assert(vim.b.pr_commit_path == "separate.txt")
+  assert(reviewer._diff_view_mode == "split")
+  reviewer.next_file()
+  assert(vim.wait(1000, function() return not reviewer._opening_file end))
+  assert(vim.b.pr_commit_path == "shared.txt")
+  local split = reviewer._split_view_state
+  assert(vim.deep_equal(vim.api.nvim_buf_get_lines(split.base_buf, 0, -1, false), { "base" }))
+  assert(vim.deep_equal(vim.api.nvim_buf_get_lines(split.current_buf, 0, -1, false), { "first commit" }))
+  -- Same Ctrl-E implementation as full mode, including navigation while hidden.
+  reviewer.toggle_review_buffer()
+  assert(reviewer._review_window == nil)
   vim.cmd("PRNextCommit")
-  assert(#vim.api.nvim_tabpage_list_wins(0) == 2)
-  require("github-pr-reviewer").toggle_review_buffer()
-  assert(#vim.api.nvim_tabpage_list_wins(0) == 3)
-  require("github-pr-reviewer").toggle_review_buffer()
-  assert(#vim.api.nvim_tabpage_list_wins(0) == 2)
-  commits.focus_files()
-  assert(#vim.api.nvim_tabpage_list_wins(0) == 3)
-  commits.file(0)
-  check_buffer("/before/shared.txt", { "first commit" })
-  check_buffer("/after/shared.txt", { "second commit", "another line" })
+  assert(reviewer._review_window == nil)
+  assert(reviewer._diff_view_mode == "split")
+  split = reviewer._split_view_state
+  assert(vim.deep_equal(vim.api.nvim_buf_get_lines(split.base_buf, 0, -1, false), { "first commit" }))
+  assert(vim.deep_equal(vim.api.nvim_buf_get_lines(split.current_buf, 0, -1, false), { "second commit", "another line" }))
+  reviewer.toggle_review_buffer()
+  assert(vim.api.nvim_win_is_valid(reviewer._review_window))
+  reviewer.toggle_diff_view()
+  assert(reviewer._diff_view_mode == "unified")
+  snapshot("shared.txt", { "second commit", "another line" })
+  assert(#reviewer._review_files == 1)
   vim.cmd("PRNextCommit")
-  check_buffer("/before/side.txt", { "" })
-  check_buffer("/after/side.txt", { "from merge" })
+  snapshot("side.txt", { "from merge" })
+  assert(#reviewer._review_files == 1)
+  reviewer.toggle_diff_view()
+  vim.api.nvim_set_current_win(reviewer._split_view_state.left_win)
+  vim.fn.maparg("<localleader>cn", "n", false, true).callback()
+  assert(#reviewer._review_files == 0)
+  assert(sidebar_text():find("No file changes", 1, true))
+  assert(vim.api.nvim_buf_get_lines(0, 0, -1, false)[1] == "")
   vim.cmd("PRNextCommit")
-  check_buffer("pr-commit://files/" .. empty, {
-    "Commit 4/4: " .. empty:sub(1, 8), "empty", "<localleader>cp / <localleader>cn: prev/next commit | c: choose",
-    "q: full PR | <CR>: open file", "", "(No file changes against first parent)",
-  })
-  vim.cmd("PRNextCommit") -- boundary is a no-op
+  assert(commits.current().sha == empty)
+  vim.cmd("PRPrevCommit")
+  assert(reviewer._diff_view_mode == "split", "Empty commits must preserve the selected diff view")
+  reviewer.toggle_diff_view()
   vim.cmd("PRPrevCommit")
   vim.cmd("PRPrevCommit")
-  check_buffer("/after/shared.txt", { "second commit", "another line" })
-  local reviewer = require("github-pr-reviewer")
+  assert(reviewer._viewed_files["shared.txt"], "Commit progress must survive commit switches")
+  snapshot("shared.txt", { "first commit" })
   local pending = vim.deepcopy(reviewer._local_pending_comments)
   reviewer._visual_selection = { start_line = 1, end_line = 1, text = "bad historical suggestion" }
   reviewer.add_review_comment_with_selection()
@@ -168,12 +236,29 @@ local ok, err = xpcall(function()
   assert(vim.deep_equal(reviewer._local_pending_comments, pending))
   vim.cmd("PRReviewMode")
   assert(not commits.is_active())
-  assert(vim.api.nvim_get_current_tabpage() == original_tab)
+  assert(reviewer._review_files == original_files)
+  assert(reviewer._viewed_files == original_viewed)
+  assert(reviewer._review_buffer == original_sidebar)
+  assert(vim.api.nvim_get_current_buf() == original_buf)
+  assert(vim.api.nvim_win_is_valid(reviewer._review_window))
   assert(#vim.api.nvim_list_tabpages() == 1)
-  assert(vim.deep_equal(reviewer._viewed_files, { ["shared.txt"] = true }))
-  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-    assert(not vim.b[buf].pr_commit_view, "Leaked commit buffer")
+  for _, b in ipairs(vim.api.nvim_list_bufs()) do
+    assert(not vim.b[b].pr_commit_view, "Leaked commit buffer")
   end
+  -- Full mode still compares the worktree, and its split/sidebar survive a round trip.
+  vim.cmd("edit shared.txt")
+  assert(vim.api.nvim_buf_get_lines(0, 0, -1, false)[1] == "local edits")
+  reviewer.toggle_diff_view()
+  assert(reviewer._diff_view_mode == "split")
+  vim.cmd("PRReviewMode")
+  assert(vim.wait(1000, commits.is_active))
+  assert(reviewer._diff_view_mode == "split")
+  local commit_split = reviewer._split_view_state
+  assert(vim.api.nvim_buf_get_lines(commit_split.current_buf, 0, -1, false)[1] == "new content")
+  commits.close()
+  assert(reviewer._diff_view_mode == "split")
+  assert(vim.api.nvim_buf_get_lines(reviewer._split_view_state.current_buf, 0, -1, false)[1] == "local edits")
+  reviewer.toggle_diff_view()
   choice = nil -- cancel picker
   commits.open()
   vim.wait(50)
@@ -197,6 +282,8 @@ commits.close()
 vim.system, vim.ui.select, vim.notify = system, select, notify
 vim.cmd.cd(original_cwd)
 vim.fn.delete(root, "rf")
+vim.fn.delete(test_data_home, "rf")
+vim.env.XDG_DATA_HOME = original_data_home
 if not ok then
   io.stderr:write(err .. "\n")
   vim.cmd("cquit 1")

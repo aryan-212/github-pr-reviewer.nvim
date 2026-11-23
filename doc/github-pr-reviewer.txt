@@ -611,6 +611,9 @@ TELESCOPE / FZF-LUA~
                                                      *github-pr-reviewer-telescope*
                                                      *github-pr-reviewer-fzf-lua*
 
+The commit selector also uses this picker. If it fails to load, commit
+selection falls back to a built-in selector.
+
 Set your preferred picker in the config: >lua
 
     require("github-pr-reviewer").setup({

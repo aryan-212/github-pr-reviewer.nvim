@@ -11,12 +11,12 @@ local function format_pr(pr)
   )
 end
 
-local function build_pr_list(prs)
+local function build_pr_list(prs, format)
   local items = {}
   local pr_map = {}
 
   for _, pr in ipairs(prs) do
-    local display = format_pr(pr)
+    local display = (format or format_pr)(pr)
     table.insert(items, display)
     pr_map[display] = pr
   end
@@ -24,11 +24,11 @@ local function build_pr_list(prs)
   return items, pr_map
 end
 
-local function select_native(prs, callback)
-  local items, pr_map = build_pr_list(prs)
+local function select_native(prs, callback, format)
+  local items, pr_map = build_pr_list(prs, format)
 
   vim.ui.select(items, {
-    prompt = "Select PR to review:",
+    prompt = format and "Review a PR commit:" or "Select PR to review:",
     format_item = function(item)
       return item
     end,
@@ -41,17 +41,17 @@ local function select_native(prs, callback)
   end)
 end
 
-local function select_fzf_lua(prs, callback)
+local function select_fzf_lua(prs, callback, format)
   local ok, fzf = pcall(require, "fzf-lua")
   if not ok then
     vim.notify("fzf-lua not installed, falling back to native picker", vim.log.levels.WARN)
-    return select_native(prs, callback)
+    return select_native(prs, callback, format)
   end
 
-  local items, pr_map = build_pr_list(prs)
+  local items, pr_map = build_pr_list(prs, format)
 
   fzf.fzf_exec(items, {
-    prompt = "Select PR to review> ",
+    prompt = format and "Review a PR commit> " or "Select PR to review> ",
     actions = {
       ["default"] = function(selected)
         if selected and #selected > 0 then
@@ -64,11 +64,11 @@ local function select_fzf_lua(prs, callback)
   })
 end
 
-local function select_telescope(prs, callback)
+local function select_telescope(prs, callback, format)
   local ok, _ = pcall(require, "telescope")
   if not ok then
     vim.notify("telescope not installed, falling back to native picker", vim.log.levels.WARN)
-    return select_native(prs, callback)
+    return select_native(prs, callback, format)
   end
 
   local pickers = require("telescope.pickers")
@@ -79,11 +79,11 @@ local function select_telescope(prs, callback)
 
   pickers
     .new({}, {
-      prompt_title = "Select PR to review",
+      prompt_title = format and "Review a PR commit" or "Select PR to review",
       finder = finders.new_table({
         results = prs,
         entry_maker = function(pr)
-          local display = format_pr(pr)
+          local display = (format or format_pr)(pr)
           return {
             value = pr,
             display = display,
@@ -116,6 +116,34 @@ function M.select_pr(prs, picker, callback)
   else
     select_native(prs, callback)
   end
+end
+
+-- Keep commit selection independent of a broken global vim.ui.select override.
+function M.select_commit(commits, picker, callback)
+  local finished = false
+  local function choose(commit)
+    if finished then return end
+    finished = true
+    for index, item in ipairs(commits) do
+      if item == commit then callback(commit, index); return end
+    end
+    callback(nil)
+  end
+  local function format(commit)
+    return commit.sha:sub(1, 8) .. " " .. (commit.commit.message:match("[^\r\n]+") or "")
+  end
+  local provider = picker == "telescope" and select_telescope
+    or picker == "fzf-lua" and select_fzf_lua or select_native
+  local ok, err = pcall(provider, commits, choose, format)
+  if ok then return end
+  if finished then error(err) end
+  vim.notify("Commit picker failed; using built-in selector", vim.log.levels.WARN)
+  local items = { "Review a PR commit:" }
+  for index, commit in ipairs(commits) do
+    items[#items + 1] = index .. ". " .. format(commit)
+  end
+  local index = vim.fn.inputlist(items)
+  choose(commits[index])
 end
 
 local function format_review_request(pr, show_icons)

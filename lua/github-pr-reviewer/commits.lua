@@ -131,9 +131,8 @@ function M.open()
         end
         if progress_pr ~= pr then progress, progress_pr = {}, pr end
         for _, commit in ipairs(commits) do progress[commit.sha] = progress[commit.sha] or {} end
-        vim.ui.select(commits, { prompt = "Review a PR commit:", format_item = function(item)
-          return item.sha:sub(1, 8) .. " " .. (item.commit.message:match("[^\n]+") or "")
-        end }, function(choice, index)
+        require("github-pr-reviewer.ui").select_commit(commits,
+          require("github-pr-reviewer").config.picker, function(choice, index)
           if choice and token == request and pr == vim.g.pr_review_number and cwd == vim.fn.getcwd() then
             show(commits, index, head)
           end

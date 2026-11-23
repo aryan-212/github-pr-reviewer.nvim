@@ -81,7 +81,7 @@ floats, sidebar placement and navigation keys work in both modes.
   selected-commit additions use `+`. Definition/reference destinations outside the
   selected files show full-PR change highlights, labeled **PR context**, while the
   commit selection and file list stay unchanged.
-- `c` opens the commit picker again.
+- `c` opens the commit picker again. It uses your configured `picker` and falls back to a built-in selector if the picker fails.
 - `<C-e>` (or your configured review-buffer toggle key) hides/shows the file list.
 - `q` in a file or `:PRReviewMode` returns to the full PR review. `:PRReviewMode` also
   enters commit mode from the full PR view.

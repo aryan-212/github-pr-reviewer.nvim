@@ -56,10 +56,34 @@ function M.close()
   end
 end
 
-function M.focus_files()
-  if M.is_active() and vim.api.nvim_win_is_valid(state.list_win) then
-    vim.api.nvim_set_current_win(state.list_win)
+local function list_is_visible()
+  return state and state.list_win and vim.api.nvim_win_is_valid(state.list_win)
+end
+
+function M.toggle_files()
+  if not M.is_active() then return end
+  if list_is_visible() then
+    state.list_width = vim.api.nvim_win_get_width(state.list_win)
+    vim.api.nvim_win_close(state.list_win, true)
+    state.list_win = nil
+  else
+    if not vim.api.nvim_win_is_valid(state.left_win) then return end
+    vim.api.nvim_set_current_win(state.left_win)
+    vim.cmd("topleft vsplit")
+    state.list_win = vim.api.nvim_get_current_win()
+    vim.api.nvim_win_set_buf(state.list_win, state.list_buf)
+    vim.api.nvim_win_set_width(state.list_win,
+      state.list_width or require("github-pr-reviewer").config.review_buffer.width)
+    if state.file_index then
+      vim.api.nvim_win_set_cursor(state.list_win, { state.file_index + 5, 0 })
+    end
   end
+end
+
+function M.focus_files()
+  if not M.is_active() then return end
+  if not list_is_visible() then M.toggle_files() end
+  if list_is_visible() then vim.api.nvim_set_current_win(state.list_win) end
 end
 
 local function mappings(buf)
@@ -75,12 +99,12 @@ local function mappings(buf)
   map(config.prev_file_key, function() M.file(-1) end, "Previous commit file")
   map(config.next_hunk_key, function() vim.cmd("normal! ]c") end, "Next hunk")
   map(config.prev_hunk_key, function() vim.cmd("normal! [c") end, "Previous hunk")
-  map(config.review_buffer.toggle_key, M.focus_files, "Focus commit file list")
+  map(config.review_buffer.toggle_key, M.toggle_files, "Toggle commit file list")
 end
 
 function M.file(delta)
   if not M.is_active() or #state.files == 0 then return end
-  for _, win in ipairs({ state.list_win, state.left_win, state.right_win }) do
+  for _, win in ipairs({ state.left_win, state.right_win }) do
     if not vim.api.nvim_win_is_valid(win) then
       vim.notify("Commit layout was closed; use c to choose the commit again", vim.log.levels.WARN)
       return
@@ -113,7 +137,9 @@ function M.file(delta)
   for _, buf in ipairs(old_buffers) do
     if vim.api.nvim_buf_is_valid(buf) then vim.api.nvim_buf_delete(buf, { force = true }) end
   end
-  vim.api.nvim_win_set_cursor(state.list_win, { index + 5, 0 })
+  if list_is_visible() then
+    vim.api.nvim_win_set_cursor(state.list_win, { index + 5, 0 })
+  end
   vim.api.nvim_set_current_win(state.right_win)
   vim.cmd("diffupdate")
   vim.cmd("normal! gg]c")
@@ -135,6 +161,7 @@ local function show(commits, index)
     vim.notify("Cannot load commit (try :PRRefresh): " .. parent, vim.log.levels.ERROR)
     return
   end
+  local hide_files = state and not list_is_visible()
   M.close()
   local previous_tab = vim.api.nvim_get_current_tabpage()
   vim.cmd("tabnew")
@@ -146,6 +173,7 @@ local function show(commits, index)
   for _, file in ipairs(files) do table.insert(list, file.status .. "  " .. file.path:gsub("\n", "\\n")) end
   if #files == 0 then table.insert(list, "(No file changes against first parent)") end
   local list_buf = buffer("pr-commit://files/" .. commit.sha, list)
+  state.list_buf = list_buf
   vim.api.nvim_win_set_buf(0, list_buf)
   state.list_win = vim.api.nvim_get_current_win()
   vim.cmd("rightbelow vnew")
@@ -162,6 +190,7 @@ local function show(commits, index)
   end, { buffer = list_buf, silent = true })
   M.file(0)
   if #files == 0 then vim.api.nvim_set_current_win(state.list_win) end
+  if hide_files then M.toggle_files() end
 end
 
 function M.step(delta)

@@ -1471,7 +1471,7 @@ end
 
 -- Toggle review buffer (open/close)
 function M.toggle_review_buffer()
-  if commits.is_active() then commits.focus_files(); return end
+  if commits.is_active() then commits.toggle_files(); return end
   if not vim.g.pr_review_number then
     vim.notify("Not in review mode", vim.log.levels.WARN)
     return

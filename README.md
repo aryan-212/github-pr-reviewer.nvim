@@ -71,6 +71,7 @@ commit rather than the latest PR version.
   hunk keys work in the diff panes.
 - `<localleader>cn` / `<localleader>cp` or `:PRNextCommit` / `:PRPrevCommit` move between commits.
 - `c` opens the commit picker again.
+- `<C-e>` (or your configured review-buffer toggle key) hides/shows the file list.
 - `q` or `:PRReviewMode` returns to the full PR review. `:PRReviewMode` also
   enters commit mode from the full PR view.
 

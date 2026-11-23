@@ -108,7 +108,7 @@ In commit mode:
     q                  Return to the full PR review
 
 Configured next/previous file and hunk keys work in the diff panes. The review
-buffer toggle key focuses the commit's file list. Git's first-parent comparison
+buffer toggle key hides/shows the commit's file list. Git's first-parent comparison
 is used for merge commits. Renames appear as deletion + addition. Empty commits
 show an empty file list. Commit mode does not change the checkout or viewed-file
 progress. Return to full PR mode to add line comments or suggestions, because

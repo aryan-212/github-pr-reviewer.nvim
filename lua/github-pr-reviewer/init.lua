@@ -77,6 +77,16 @@ M._review_files_ordered = {} -- Ordered list matching ReviewBuffer display order
 M._review_filter = "all"     -- Current filter: "all", "viewed", "not_viewed"
 M._review_sort = nil         -- Current sort (uses config default)
 
+local cached_cwd, cached_root
+local function get_repo_root()
+  local cwd = vim.fn.getcwd()
+  if cwd ~= cached_cwd then
+    local root = vim.fn.systemlist({ "git", "rev-parse", "--show-toplevel" })
+    cached_cwd, cached_root = cwd, vim.v.shell_error == 0 and root[1] or cwd
+  end
+  return cached_root
+end
+
 local function get_session_dir()
   local data_path = vim.fn.stdpath("data")
   return data_path .. "/github-pr-reviewer-sessions"
@@ -298,7 +308,8 @@ local function collect_pr_files(callback)
   -- First get tracked changes (M, A, D)
   -- Compare with the base branch of the PR, not HEAD
   local base_branch = vim.g.pr_review_base_branch or "master"
-  local cmd = string.format("git diff --name-status origin/%s", base_branch)
+  local root = get_repo_root()
+  local cmd = { "git", "-C", root, "diff", "--name-status", "origin/" .. base_branch }
   vim.fn.jobstart(cmd, {
     stdout_buffered = true,
     on_stdout = function(_, data)
@@ -324,7 +335,7 @@ local function collect_pr_files(callback)
       end
 
       -- Now get untracked files
-      local untracked_cmd = "git ls-files --others --exclude-standard"
+      local untracked_cmd = { "git", "-C", root, "ls-files", "--others", "--exclude-standard" }
       vim.fn.jobstart(untracked_cmd, {
         stdout_buffered = true,
         on_stdout = function(_, untracked_data)
@@ -375,26 +386,30 @@ local function get_relative_path(bufnr)
   -- Remove [DELETED] suffix if present
   full_path = full_path:gsub(" %[DELETED%]$", "")
 
-  local cwd = vim.fn.getcwd()
+  local cwd = get_repo_root()
   if full_path:sub(1, #cwd) == cwd then
     return full_path:sub(#cwd + 2)
   end
   return full_path
 end
 
+local function diff_command(file_path, status)
+  local context = commits.current()
+  local cmd = { "git", "-C", context and context.root or get_repo_root(), "--literal-pathspecs",
+    "diff", "--no-ext-diff", "--unified=0" }
+  if context then
+    vim.list_extend(cmd, { context.parent, context.sha, "--", file_path })
+  elseif status == "A" or status == "N" then
+    vim.list_extend(cmd, { "--no-index", "--", "/dev/null", file_path })
+  else
+    vim.list_extend(cmd, { vim.g.pr_review_merge_base or "HEAD", "--", file_path })
+  end
+  return cmd
+end
+
 local function get_changed_lines_for_file(file_path, status, callback)
   local context = commits.current()
-  local cmd
-  if context then
-    cmd = { "git", "diff", "--no-ext-diff", "--no-renames", "--unified=0", context.parent, context.sha, "--", file_path }
-  elseif status == "N" then
-    -- For new/untracked files, compare with /dev/null
-    cmd = string.format("git diff --unified=0 --no-index /dev/null -- %s", vim.fn.shellescape(file_path))
-  else
-    local merge_base = vim.g.pr_review_merge_base
-    local base_ref = merge_base and merge_base or "HEAD"
-    cmd = string.format("git diff --unified=0 %s -- %s", base_ref, vim.fn.shellescape(file_path))
-  end
+  local cmd = diff_command(file_path, status)
   vim.fn.jobstart(cmd, {
     stdout_buffered = true,
     on_stdout = function(_, data)
@@ -450,17 +465,7 @@ local update_changes_float
 
 get_inline_diff = function(file_path, status, callback)
   local context = commits.current()
-  -- For new/untracked files, use a different command to get all lines
-  local cmd
-  if context then
-    cmd = { "git", "diff", "--no-ext-diff", "--no-renames", "--unified=0", context.parent, context.sha, "--", file_path }
-  elseif status == "A" or status == "N" then
-    cmd = string.format("git diff --unified=0 --no-index /dev/null -- %s", vim.fn.shellescape(file_path))
-  else
-    local merge_base = vim.g.pr_review_merge_base
-    local base_ref = merge_base and merge_base or "HEAD"
-    cmd = string.format("git diff --unified=0 %s -- %s", base_ref, vim.fn.shellescape(file_path))
-  end
+  local cmd = diff_command(file_path, status)
 
   vim.fn.jobstart(cmd, {
     stdout_buffered = true,
@@ -665,7 +670,7 @@ local function create_split_view(current_bufnr, file_path)
   local success = false
 
   for _, attempt in ipairs(attempts) do
-    local cmd = { "git", "show", attempt }
+    local cmd = { "git", "-C", context and context.root or get_repo_root(), "show", attempt }
     base_content = vim.fn.systemlist(cmd)
     if vim.v.shell_error == 0 then
       success = true
@@ -1241,7 +1246,7 @@ local function open_file_safe(file, split_cmd)
     end
   else
     -- Open normal file
-    vim.cmd("edit " .. vim.fn.fnameescape(vim.fn.getcwd() .. "/" .. file.path))
+    vim.cmd("edit " .. vim.fn.fnameescape(get_repo_root() .. "/" .. file.path))
   end
 end
 

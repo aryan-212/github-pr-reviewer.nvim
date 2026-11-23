@@ -2,6 +2,7 @@
 vim.opt.rtp:append(vim.fn.getcwd())
 local root = vim.fn.tempname()
 vim.fn.mkdir(root, "p")
+root = vim.uv.fs_realpath(root)
 local original_cwd = vim.fn.getcwd()
 local original_data_home = vim.env.XDG_DATA_HOME
 local test_data_home = vim.fn.tempname()
@@ -89,6 +90,10 @@ local ok, err = xpcall(function()
     stats = { additions = 0, modifications = 1, deletions = 0 } } }
   vim.g.pr_review_number = 42
   vim.g.pr_review_merge_base = git("rev-parse", first .. "^1")
+  git("update-ref", "refs/remotes/origin/main", first .. "^1")
+  vim.g.pr_review_base_branch = "main"
+  vim.fn.mkdir(root .. "/nested", "p")
+  vim.cmd.cd(root .. "/nested")
   local original_files, original_viewed = reviewer._review_files, reviewer._viewed_files
   local original_buf = vim.api.nvim_get_current_buf()
   reviewer.open_review_buffer()
@@ -96,6 +101,7 @@ local ok, err = xpcall(function()
   local original_tab = vim.api.nvim_get_current_tabpage()
   vim.cmd("PRReviewMode")
   assert(vim.wait(1000, commits.is_active))
+  assert(commits.current().root == root)
   assert(vim.api.nvim_get_current_tabpage() == original_tab, "Commit review should use the same tab")
   local function sidebar_text()
     return table.concat(vim.api.nvim_buf_get_lines(reviewer._review_buffer, 0, -1, false), "\n")
@@ -246,7 +252,7 @@ local ok, err = xpcall(function()
     assert(not vim.b[b].pr_commit_view, "Leaked commit buffer")
   end
   -- Full mode still compares the worktree, and its split/sidebar survive a round trip.
-  vim.cmd("edit shared.txt")
+  vim.cmd("edit " .. vim.fn.fnameescape(root .. "/shared.txt"))
   assert(vim.api.nvim_buf_get_lines(0, 0, -1, false)[1] == "local edits")
   reviewer.toggle_diff_view()
   assert(reviewer._diff_view_mode == "split")
@@ -272,6 +278,18 @@ local ok, err = xpcall(function()
   assert(reviewer._review_files == original_files)
   assert(vim.api.nvim_buf_get_lines(0, 0, -1, false)[1] == "local edits")
   assert(vim.api.nvim_win_is_valid(reviewer._review_window))
+  -- Full-mode file collection must also return root-relative tracked and untracked paths.
+  write("local.txt", { "untracked in subdirectory" })
+  reviewer._review_files = {}
+  reviewer.open_review_buffer()
+  assert(vim.wait(2000, function() return #reviewer._review_files > 0 end))
+  local found_shared, found_untracked = false, false
+  for _, file in ipairs(reviewer._review_files) do
+    found_shared = found_shared or file.path == "shared.txt"
+    found_untracked = found_untracked or file.path == "nested/local.txt"
+  end
+  assert(found_shared and found_untracked)
+  vim.fn.delete("local.txt")
   choice = nil -- cancel picker
   commits.open()
   vim.wait(50)
@@ -289,7 +307,7 @@ local ok, err = xpcall(function()
   assert(table.concat(notifications, "\n"):find("Invalid commit SHA", 1, true))
   assert(git("status", "--porcelain") == status)
   assert(git("rev-parse", "HEAD") == head)
-  assert(vim.deep_equal(vim.fn.readfile("shared.txt"), { "local edits" }))
+  assert(vim.deep_equal(vim.fn.readfile(root .. "/shared.txt"), { "local edits" }))
 end, debug.traceback)
 commits.close()
 vim.system, vim.ui.select, vim.notify = system, select, notify

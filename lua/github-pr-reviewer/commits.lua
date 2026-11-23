@@ -12,8 +12,9 @@ function M.current()
   return M.is_active() and state or nil
 end
 
-local function git(args)
+local function git(args, root)
   local command = { "git" }
+  if root then vim.list_extend(command, { "-C", root }) end
   vim.list_extend(command, args)
   local result = vim.system(command, { text = true }):wait()
   if result.code ~= 0 then error(vim.trim(result.stderr or "Git command failed")) end
@@ -27,7 +28,7 @@ end
 
 function M.content(file)
   if file.status == "D" then return {} end
-  return lines(git({ "show", state.sha .. ":" .. file.path }))
+  return lines(git({ "show", state.sha .. ":" .. file.path }, state.root))
 end
 
 function M.attach(buf, sidebar)
@@ -49,9 +50,10 @@ end
 
 local function show(commits, index)
   local commit = commits[index]
-  local ok, parent, files = pcall(function()
-    local base = vim.trim(git({ "rev-parse", commit.sha .. "^1" }))
-    local output = git({ "diff", "--name-status", "--no-renames", "-z", base, commit.sha, "--" })
+  local ok, parent, files, root = pcall(function()
+    local root = vim.trim(git({ "rev-parse", "--show-toplevel" }))
+    local base = vim.trim(git({ "rev-parse", commit.sha .. "^1" }, root))
+    local output = git({ "diff", "--name-status", "--no-renames", "-z", base, commit.sha, "--" }, root)
     local fields = vim.split(output, "\0", { plain = true, trimempty = true })
     local changed = {}
     for i = 1, #fields, 2 do
@@ -59,7 +61,7 @@ local function show(commits, index)
       table.insert(changed, { status = fields[i], path = path, viewed = progress[commit.sha][path] or false,
         stats = { additions = 0, modifications = 0, deletions = 0 } })
     end
-    return base, changed
+    return base, changed, root
   end)
   if not ok then
     vim.notify("Cannot load commit (try :PRRefresh): " .. parent, vim.log.levels.ERROR)
@@ -67,7 +69,7 @@ local function show(commits, index)
   end
   local previous = state
   state = { tab = vim.api.nvim_get_current_tabpage(), commits = commits, index = index,
-    sha = commit.sha, parent = parent, subject = commit.commit.message:match("[^\n]+") or "",
+    sha = commit.sha, parent = parent, root = root, subject = commit.commit.message:match("[^\n]+") or "",
     files = files, viewed = progress[commit.sha] }
   local shown, err = pcall(require("github-pr-reviewer")._show_commit, state)
   if not shown then
